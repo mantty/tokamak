@@ -3,11 +3,9 @@
 use rsa::traits::PublicKeyParts;
 use rsa::{BoxedUint, Oaep, Pkcs1v15Sign, Pss, RsaPrivateKey, RsaPublicKey};
 
+use super::bignum::integer;
+use super::common::{KeyError, Result, left_pad, rng};
 use super::hash::{Hash, with_digest};
-use super::keys::{KeyError, integer, left_pad};
-use super::rng;
-
-type Result<T> = std::result::Result<T, KeyError>;
 
 pub(super) fn generate(modulus_bits: usize, exponent: &[u8]) -> Result<RsaPrivateKey> {
     Ok(RsaPrivateKey::new_with_exp(

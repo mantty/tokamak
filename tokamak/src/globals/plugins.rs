@@ -11,22 +11,22 @@ use tokamak_macros::JsType;
 use tokio_util::sync::CancellationToken;
 
 use crate::cancellation::Cancellation;
-use crate::dispatcher::Bootstrap;
-use crate::plugin_calls::{Body, Overflow, PluginCalls, PluginReply, Subscription, error};
+use crate::plugin_calls::{Body, Overflow, PluginCalls, Subscription};
+use crate::plugin_handler::{PluginReply, error};
 use crate::typed::{JsFunction, JsPromise};
 
-/// Gives the Worker its native calls and invocation-owned subscriptions.
+/// Gives the Worker its native calls and invocation-owned subscriptions
+/// through `install_plugins`, the runtime bootstrap's function that connects
+/// the Worker to the shell's plugins.
 pub(crate) fn install<'js>(
     ctx: &Ctx<'js>,
-    bootstrap: &Bootstrap<'js>,
+    install_plugins: &JsFunction<'js, (Class<'js, NativeHost>, Platform)>,
     calls: &Arc<PluginCalls>,
 ) -> rquickjs::Result<()> {
     let host = NativeHost {
         calls: Arc::clone(calls),
     };
-    bootstrap
-        .install_plugins
-        .call((Class::instance(ctx.clone(), host)?, PLATFORM))
+    install_plugins.call((Class::instance(ctx.clone(), host)?, PLATFORM))
 }
 
 /// The shell's plugins, which the Worker calls and subscribes to.
@@ -231,7 +231,7 @@ fn listen<'js>(
                 result = subscription.next() => result,
             };
             let Some(result) = result else { return };
-            super::run_task(&deliver, (result,), &removed);
+            crate::tasks::run_task(&deliver, (result,), &removed);
         }
     });
     Cancellation::instance(ctx, remove)

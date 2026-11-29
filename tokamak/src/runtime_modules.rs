@@ -1,7 +1,16 @@
+#![allow(clippy::needless_pass_by_value)]
+
 //! The runtime's public builtin modules: their names, and their namespaces.
 
-use rquickjs::{Ctx, Module, Object};
+use rquickjs::{Ctx, IntoJs, Object, Value};
 use tokamak_macros::host_function;
+
+tokamak_macros::host_functions! {
+    pub(crate),
+    "builtinNamespace" => builtin_namespace,
+    "isNodeBuiltin" => is_node_builtin,
+    "nodeBuiltinNames" => node_builtin_names,
+}
 
 /// Each public module name with the module it resolves to.
 const PUBLIC_MODULES: &[(&str, &str)] = &[
@@ -140,13 +149,14 @@ fn bare_name(public: &str) -> Option<&str> {
 }
 
 /// Whether `name` names a Node module, as `node:module`'s `isBuiltin` decides.
-pub(crate) fn is_node_builtin(name: &str) -> bool {
-    name.starts_with("node:") || (!name.contains(':') && public_module(name).is_some())
+#[host_function]
+fn is_node_builtin(name: String) -> bool {
+    name.starts_with("node:") || (!name.contains(':') && public_module(&name).is_some())
 }
 
 /// The names `node:module`'s `builtinModules` lists, in order.
 #[host_function]
-pub(crate) fn node_builtin_names() -> Vec<&'static str> {
+fn node_builtin_names() -> Vec<&'static str> {
     let mut names: Vec<_> = PUBLIC_MODULES
         .iter()
         .filter(|(public, _)| !UNLISTED.contains(public))
@@ -156,24 +166,29 @@ pub(crate) fn node_builtin_names() -> Vec<&'static str> {
     names
 }
 
-/// The namespace of the builtin module `name` names, evaluated now, or
-/// `None` when it names none.
-pub(crate) fn builtin_namespace<'js>(
-    ctx: Ctx<'js>,
-    name: &str,
-) -> rquickjs::Result<Option<Object<'js>>> {
-    let Some(target) = public_module(name) else {
-        return Ok(None);
-    };
-    module_namespace(ctx, target).map(Some)
+/// A module's namespace object.
+struct ModuleNamespace<'js>(Object<'js>);
+
+impl<'js> IntoJs<'js> for ModuleNamespace<'js> {
+    fn into_js(self, _: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        Ok(self.0.into_value())
+    }
 }
 
-/// The namespace of the runtime module `target`, evaluated now.
-pub(crate) fn module_namespace<'js>(ctx: Ctx<'js>, target: &str) -> rquickjs::Result<Object<'js>> {
-    // Evaluating a module that re-exports the namespace reaches it synchronously.
-    let source = format!("export * as namespace from {target:?};");
-    let module = Module::declare(ctx, format!("{target}#namespace"), source)?;
-    let (module, evaluation) = module.eval()?;
-    evaluation.result::<()>().transpose()?;
-    module.get("namespace")
+impl crate::typescript::JsType for ModuleNamespace<'_> {
+    fn typescript(_: &mut crate::typescript::Types) -> String {
+        "Record<string, unknown>".to_owned()
+    }
+}
+
+/// The namespace of the builtin module `name` names, evaluated now, or
+/// `None` when it names none.
+#[host_function]
+fn builtin_namespace(ctx: Ctx<'_>, name: String) -> rquickjs::Result<Option<ModuleNamespace<'_>>> {
+    let Some(target) = public_module(&name) else {
+        return Ok(None);
+    };
+    crate::modules::module_namespace(ctx, target)
+        .map(ModuleNamespace)
+        .map(Some)
 }

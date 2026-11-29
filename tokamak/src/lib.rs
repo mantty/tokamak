@@ -26,20 +26,27 @@ mod cache;
 #[cfg(feature = "native")]
 mod cancellation;
 #[cfg(feature = "native")]
-mod cert_generation;
-#[cfg(feature = "native")]
 mod cert_validation;
 #[cfg(feature = "native")]
 mod certificates;
+#[cfg(feature = "native")]
+mod challenge;
 mod compiler;
+#[cfg(feature = "native")]
+mod config;
 #[cfg(feature = "native")]
 mod dev_proxy;
 #[cfg(feature = "native")]
 mod dev_socket;
 #[cfg(feature = "native")]
 mod dispatcher;
+pub mod entry_points;
+#[cfg(feature = "native")]
+mod error;
 #[cfg(feature = "native")]
 mod errors;
+#[cfg(feature = "native")]
+mod event;
 #[cfg(feature = "native")]
 mod event_loop;
 #[cfg(feature = "native")]
@@ -49,16 +56,25 @@ mod gateway;
 #[cfg(feature = "native")]
 mod globals;
 #[cfg(feature = "native")]
+mod http_client;
+#[cfg(feature = "native")]
 mod lifecycle_events;
 #[cfg(feature = "native")]
 mod linked;
+#[cfg(feature = "native")]
+mod modules;
 pub mod native_protocol;
 #[cfg(feature = "native")]
 mod network;
+mod package;
 mod packaging;
 #[cfg(feature = "native")]
 mod plugin_calls;
+#[cfg(feature = "native")]
+mod plugin_handler;
 mod quickjs;
+#[cfg(feature = "native")]
+mod requests;
 #[cfg(all(test, feature = "native"))]
 mod runtime_contract_tests;
 #[cfg(feature = "native")]
@@ -68,16 +84,23 @@ mod server;
 #[cfg(feature = "native")]
 mod services;
 #[cfg(feature = "native")]
+mod startup;
+#[cfg(feature = "native")]
 mod storage;
+#[cfg(feature = "native")]
+mod storage_part;
+#[cfg(feature = "native")]
+mod sync;
+#[cfg(feature = "native")]
+mod tasks;
 #[cfg(all(test, feature = "native"))]
 mod tests;
 #[cfg(feature = "native")]
 mod typed;
 #[cfg(feature = "native")]
-pub use server::{Config, DevProxyConfig, DevelopmentConfig, Runtime};
+pub use config::DevProxyConfig;
 #[cfg(feature = "native")]
-mod compat;
-mod env_vars;
+pub use server::{Config, DevelopmentConfig, Runtime};
 #[cfg(feature = "native")]
 mod readiness;
 #[cfg(feature = "native")]
@@ -86,95 +109,30 @@ mod tls;
 mod transport;
 pub mod typescript;
 #[cfg(feature = "native")]
-mod worker_events;
-
-use thiserror::Error as Fail;
+mod websocket_frames;
+#[cfg(feature = "native")]
+mod worker_bundle;
 
 #[cfg(feature = "native")]
-pub use certificates::{Certificates, Challenge, Decision};
-pub use env_vars::{
-    Backup, ServiceBinding, StorageBinding, WorkerEnvironment, store_id_problem,
-    write as write_worker_environment,
+pub use certificates::{Certificates, Error as CertificateError};
+#[cfg(feature = "native")]
+pub use challenge::{Challenge, Decision};
+#[cfg(feature = "native")]
+pub use error::{Error, Result};
+#[cfg(feature = "native")]
+pub use event::Event;
+pub use package::{
+    AssetManifest, Backup, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout,
+    ServiceBinding, StorageBinding, WorkerEnvironment, WorkerManifest, store_id_problem,
 };
-#[cfg(feature = "native")]
-pub use lifecycle_events::Event;
 pub use packaging::{
-    AssetManifest, Error as BundleError, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout,
-    WorkerManifest, has_handler, read_asset_manifest, read_worker_manifest, read_worker_module,
-    write_asset_manifest, write_worker,
+    Error as BundleError, has_handler, read_asset_manifest, read_worker_manifest,
+    read_worker_module, write_asset_manifest, write_worker, write_worker_environment,
 };
 #[cfg(feature = "native")]
-pub use plugin_calls::{PluginHandler, PluginReply};
+pub use plugin_handler::{PluginHandler, PluginReply};
 pub use quickjs::Error as QuickJsError;
 pub use quickjs::compile_module;
-
-/// The symbol the runtime's storage part exports its entry point as. An app
-/// links the part only when the binary holding the runtime exports this
-/// symbol.
-pub const STORAGE_ENTRY_POINT: &str = "tokamak_storage";
-
-/// The symbol the runtime's development part exports its entry point as. An
-/// app links the part, which [`Runtime::start_development`] needs, only when
-/// the binary holding the runtime exports this symbol.
-pub const DEVELOPMENT_ENTRY_POINT: &str = "tokamak_development";
-
-/// The header that marks the development app's dev WebSocket, which carries
-/// its events, so `tok dev`'s relay forwards it to the tokamak Vite plugin.
-pub const DEV_SOCKET_HEADER: &str = "x-tokamak-dev-socket";
-#[cfg(feature = "native")]
-pub(crate) const NATIVE_ROUTE_PREFIX: &str = "/_tokamak/";
-
-/// Runtime result type.
-pub type Result<T> = std::result::Result<T, Error>;
-
-/// Runtime failures.
-#[derive(Debug, Fail)]
-pub enum Error {
-    /// Operating-system IO failed.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    /// Certificate generation failed.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    Certificate(#[from] x509_cert::builder::Error),
-    /// A certificate did not encode or decode.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    CertificateEncoding(#[from] x509_cert::der::Error),
-    /// A certificate's private key did not encode or decode.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    CertificateKey(#[from] p256::pkcs8::Error),
-    /// The JavaScript runtime failed to start.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    QuickJs(#[from] QuickJsError),
-    /// The packaged app contents are invalid.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    Bundle(#[from] BundleError),
-    /// Certificate state is held by a thread that stopped unexpectedly.
-    #[cfg(feature = "native")]
-    #[error("certificate state is unavailable")]
-    CertificatesUnavailable,
-    /// An event was not delivered to the Worker's listeners.
-    #[cfg(feature = "native")]
-    #[error("{0}")]
-    Event(String),
-    /// The app did not serve a path.
-    #[cfg(feature = "native")]
-    #[error("{0}")]
-    Fetch(String),
-}
-
-/// The guard of `mutex`, whose data stays usable after a panic poisoned it.
-#[cfg(feature = "native")]
-pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 /// Return the URL a shell's `WebView` loads.
 #[must_use]

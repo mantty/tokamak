@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::{Overflow, PluginCalls, PluginHandler, PluginReply, SUBSCRIPTION_CAPACITY};
-use crate::lock;
+use crate::sync::lock;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

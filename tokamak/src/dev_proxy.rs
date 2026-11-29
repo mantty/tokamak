@@ -18,18 +18,17 @@ use tokio::io::{AsyncReadExt, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::config::DevProxyConfig;
 use crate::dev_socket::DevSocket;
-use crate::gateway::{
-    EventJob, Handler, HandlerError, Job, JobResponse, WebSocketInbound, WebSocketJob,
-    WebSocketOutbound,
-};
+use crate::http_client::{Client, full, reason_phrase};
 use crate::linked::{DevelopmentEntry, DevelopmentHandler};
-use crate::network::http::{Client, full, reason_phrase};
 use crate::plugin_calls::PluginCalls;
-use crate::server::DevProxyConfig;
-use crate::transport::{
-    BodyChunk, HttpBody, HttpRequest, HttpResponse, WebSocketFrame, invalid_data,
-    parse_websocket_frame, queue_websocket_message, response_stream, websocket_accept,
+use crate::requests::http::{BodyChunk, HttpBody, HttpRequest, HttpResponse, response_stream};
+use crate::requests::websocket::{WebSocketInbound, WebSocketJob, WebSocketOutbound};
+use crate::requests::{EventJob, Handler, HandlerError, Job, JobResponse};
+use crate::websocket_frames::invalid_data;
+use crate::websocket_frames::{
+    WebSocketFrame, parse_websocket_frame, queue_websocket_message, websocket_accept,
     websocket_close, websocket_close_payload, write_frame,
 };
 
@@ -58,11 +57,11 @@ const PROXY_HEADERS: [&str; 6] = [
     "x-forwarded-host",
     "x-forwarded-proto",
     "x-tokamak-session",
-    crate::DEV_SOCKET_HEADER,
+    crate::native_protocol::DEV_SOCKET_HEADER,
 ];
 
 /// The development part's entry point, exported as
-/// [`crate::DEVELOPMENT_ENTRY_POINT`].
+/// [`crate::entry_points::DEVELOPMENT_ENTRY_POINT`].
 #[unsafe(export_name = "tokamak_development")]
 static ENTRY: DevelopmentEntry = DevelopmentEntry { handler };
 
@@ -99,7 +98,7 @@ impl DevProxy {
             ));
         }
         Ok(Self {
-            client: crate::network::http::client()?,
+            client: crate::http_client::client()?,
             endpoint: endpoint(&config.endpoint)?,
             session_token: HeaderValue::from_bytes(session_token.as_bytes())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
@@ -212,8 +211,14 @@ impl DevProxy {
         headers.try_insert("x-forwarded-host", host)?;
         headers.try_insert("x-forwarded-proto", HeaderValue::from_static("https"))?;
         headers.try_insert("x-tokamak-session", self.session_token.clone())?;
-        if request.target.starts_with(crate::NATIVE_ROUTE_PREFIX) {
-            headers.try_insert(crate::DEV_SOCKET_HEADER, HeaderValue::from_static("1"))?;
+        if request
+            .target
+            .starts_with(crate::native_protocol::NATIVE_ROUTE_PREFIX)
+        {
+            headers.try_insert(
+                crate::native_protocol::DEV_SOCKET_HEADER,
+                HeaderValue::from_static("1"),
+            )?;
         }
         Ok(headers)
     }
@@ -227,13 +232,17 @@ impl DevProxy {
         response
             .send(JobResponse::WebSocket)
             .map_err(|_| io::Error::other("WebSocket gateway closed"))?;
-        websocket.outgoing.send(WebSocketOutbound::Ready);
+        websocket
+            .outgoing
+            .send_async(WebSocketOutbound::Ready)
+            .await;
         let result = relay_websocket(upstream, websocket, stopped).await;
         if result.is_err() {
-            websocket.outgoing.send(WebSocketOutbound::Close {
+            let close = WebSocketOutbound::Close {
                 code: 1011,
                 reason: "development server connection failed".to_owned(),
-            });
+            };
+            websocket.outgoing.send_async(close).await;
         }
         result.map_err(Into::into)
     }
@@ -275,7 +284,10 @@ impl DevProxy {
         headers.insert("sec-websocket-version", HeaderValue::from_static("13"));
         headers.insert("sec-websocket-key", HeaderValue::from_str(&key)?);
         headers.insert("x-tokamak-session", self.session_token.clone());
-        headers.insert(crate::DEV_SOCKET_HEADER, HeaderValue::from_static("1"));
+        headers.insert(
+            crate::native_protocol::DEV_SOCKET_HEADER,
+            HeaderValue::from_static("1"),
+        );
         upgraded(self.client.request(request).await?, &key).await
     }
 }
@@ -429,10 +441,11 @@ async fn relay_websocket(
             count = reader.read(&mut bytes) => count?,
         };
         if count == 0 {
-            websocket.outgoing.send(WebSocketOutbound::Close {
+            let close = WebSocketOutbound::Close {
                 code: 1000,
                 reason: String::new(),
-            });
+            };
+            websocket.outgoing.send_async(close).await;
             return Ok(());
         }
         buffer.extend_from_slice(&bytes[..count]);
@@ -451,7 +464,8 @@ async fn relay_host_frame(
             let (code, reason) = websocket_close(&frame.payload)?;
             websocket
                 .outgoing
-                .send(WebSocketOutbound::Close { code, reason });
+                .send_async(WebSocketOutbound::Close { code, reason })
+                .await;
             Ok(())
         }
         0x9 => write_frame(writer, 0xA, &frame.payload).await,
@@ -544,7 +558,7 @@ mod tests {
         let host = thread::spawn(move || listener.accept().map(drop));
 
         let request = hyper::Request::head(url).body(full(Vec::new()))?;
-        let result = crate::network::http::client()?.request(request).await;
+        let result = crate::http_client::client()?.request(request).await;
         host.join().map_err(|_| "host panicked")??;
 
         let error: HandlerError = result.err().ok_or("the request succeeded")?.into();

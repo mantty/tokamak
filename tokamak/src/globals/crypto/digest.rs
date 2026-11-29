@@ -6,6 +6,7 @@ use rquickjs::function::Opt;
 use rquickjs::{ArrayBuffer, Class, Ctx, Exception, JsLifetime, TypedArray};
 use tokamak_macros::host_function;
 
+use super::common::{bytes, message_digest};
 use super::hash::{DynHmac, MacState, Md5Sha1};
 
 enum State {
@@ -47,7 +48,7 @@ pub(super) fn create<'js>(
         ))),
         ("MD5-SHA1", None) => State::Hash(Box::new(Md5Sha1::default())),
         (_, key) => {
-            let hash = super::message_digest(&ctx, &algorithm)?;
+            let hash = message_digest(&ctx, &algorithm)?;
             match key {
                 Some(key) => State::Hmac(
                     hash.mac(key)
@@ -101,5 +102,64 @@ impl DigestState {
                 state: Some(State::Hash(state.box_clone())),
             },
         )
+    }
+}
+
+#[host_function]
+pub(super) fn digest<'js>(
+    ctx: Ctx<'js>,
+    algorithm: String,
+    input: TypedArray<'js, u8>,
+) -> rquickjs::Result<ArrayBuffer<'js>> {
+    let input = bytes(&ctx, input)?;
+    let hash = message_digest(&ctx, &algorithm)?;
+    ArrayBuffer::new_copy(ctx, hash.digest(&input))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::globals::crypto::common::testutil::hex;
+    use base64::Engine;
+
+    #[test]
+    fn hmac_accepts_an_empty_key() -> rquickjs::Result<()> {
+        let runtime = rquickjs::Runtime::new()?;
+        let context = rquickjs::Context::full(&runtime)?;
+        context.with(|ctx| {
+            let key = TypedArray::new(ctx.clone(), Vec::<u8>::new())?;
+            let input = TypedArray::new(ctx.clone(), b"abc".to_vec())?;
+            let state = create(ctx.clone(), "SHA-256".into(), Opt(Some(Some(key))))?;
+            state.borrow_mut().update(input)?;
+            let output = state.borrow_mut().finish(ctx.clone())?;
+            let bytes = output
+                .as_bytes()
+                .ok_or_else(|| crate::errors::throw_message(&ctx, "detached ArrayBuffer"))?;
+            // Pinned Workerd createHmac('sha256', '').update('abc').digest('base64').
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+                "/XrbFSwF74Dcz1Ch+kwF1aPsbalVdfwxKufF0JGDY1E="
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn digest_treats_an_undefined_key_as_omitted() -> rquickjs::Result<()> {
+        let runtime = rquickjs::Runtime::new()?;
+        let context = rquickjs::Context::full(&runtime)?;
+        context.with(|ctx| {
+            let create = rquickjs::Function::new(ctx.clone(), create)?;
+            let state: rquickjs::Class<DigestState> =
+                create.call(("SHA-256", rquickjs::Undefined))?;
+            let output = state.borrow_mut().finish(ctx.clone())?;
+            assert_eq!(
+                output.as_bytes(),
+                Some(&*hex(
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                ))
+            );
+            Ok(())
+        })
     }
 }

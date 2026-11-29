@@ -1,20 +1,6 @@
 //! `QuickJS` runtime integration for tokamak.
 
-#[cfg(feature = "native")]
-use std::collections::{BTreeMap, BTreeSet};
-#[cfg(feature = "native")]
-use std::sync::Arc;
-
-#[cfg(feature = "native")]
-use crate::fs::Bundle as VfsBundle;
-#[cfg(feature = "native")]
-use crate::packaging::{ModuleType, PackageLayout, WorkerManifest};
-#[cfg(feature = "native")]
-use serde_json::Value;
 use thiserror::Error;
-
-/// Runtime result type.
-pub type Result<T> = std::result::Result<T, Error>;
 
 /// `QuickJS` runtime failures.
 #[derive(Debug, Error)]
@@ -36,69 +22,6 @@ pub enum Error {
     Startup(String),
 }
 
-/// A packaged Worker whose modules are loaded independently by `QuickJS`.
-#[cfg(feature = "native")]
-#[derive(Clone, Debug)]
-pub struct WorkerBundle {
-    pub(crate) entry: String,
-    /// The type of each module, by name.
-    pub(crate) module_types: Arc<BTreeMap<String, ModuleType>>,
-    /// The handlers the app's build recorded for the Worker.
-    pub(crate) handlers: Option<Arc<BTreeSet<String>>>,
-    /// The packaged app holding the Worker.
-    pub(crate) app: PackageLayout,
-    /// The read-only `/bundle`, which holds the Text and Data modules.
-    pub(crate) vfs_bundle: VfsBundle,
-}
-
-#[cfg(feature = "native")]
-impl WorkerBundle {
-    /// Describe the Worker `manifest` lists, packaged in `app`.
-    #[must_use]
-    pub fn new(manifest: WorkerManifest, app: PackageLayout) -> Self {
-        Self {
-            entry: manifest.entry,
-            module_types: Arc::new(manifest.modules),
-            handlers: manifest.handlers.map(Arc::new),
-            vfs_bundle: VfsBundle::new(app.bundle()),
-            app,
-        }
-    }
-}
-
-#[cfg(all(test, feature = "native"))]
-impl WorkerBundle {
-    /// The Worker of the ES module `source`, packaged in `directory`.
-    pub(crate) fn of_source(
-        source: impl AsRef<[u8]>,
-        directory: &std::path::Path,
-    ) -> std::result::Result<Self, crate::packaging::Error> {
-        let manifest = WorkerManifest::es_modules("worker.mjs", &[]);
-        let app = PackageLayout::new(directory.join("app"));
-        std::fs::write(directory.join("worker.mjs"), source)?;
-        crate::packaging::write_worker(&app, directory, &manifest)?;
-        Ok(Self::new(manifest, app))
-    }
-}
-
-/// Configuration passed to packaged `QuickJS` requests.
-#[cfg(feature = "native")]
-#[derive(Clone, Debug)]
-pub(crate) struct RuntimeConfig {
-    /// The app's static assets, when it has any.
-    pub(crate) assets: Option<Arc<crate::assets::Assets>>,
-    /// The Worker's Cache API store.
-    pub(crate) cache: Arc<crate::cache::Caches>,
-    /// Text and JSON Worker environment bindings.
-    pub(crate) environment: BTreeMap<String, Value>,
-    /// The stores behind storage bindings, when the app has any.
-    pub(crate) storage: Option<Arc<dyn crate::linked::StorageRuntime>>,
-    /// Service bindings available to this Worker.
-    pub(crate) services: Option<crate::services::Bindings>,
-    /// The shell's plugins, which the Worker calls.
-    pub(crate) plugins: Option<Arc<crate::plugin_calls::PluginCalls>>,
-}
-
 /// Compile one named Worker module to `QuickJS` bytecode.
 ///
 /// The name is retained in the bytecode and is used to resolve its relative
@@ -107,7 +30,7 @@ pub(crate) struct RuntimeConfig {
 /// # Errors
 ///
 /// Returns an error when `QuickJS` cannot compile or serialize the module.
-pub fn compile_module(name: &str, source: &[u8]) -> Result<Vec<u8>> {
+pub fn compile_module(name: &str, source: &[u8]) -> Result<Vec<u8>, Error> {
     crate::compiler::compile_module(name, source, crate::compiler::SourceText::Embedded)
         .map_err(Error::Engine)
 }

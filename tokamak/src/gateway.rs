@@ -1,37 +1,47 @@
-use flume::{Receiver, Sender};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use flume::{Receiver, TryRecvError};
 use hyper::header::HeaderMap;
 use tokio::runtime::{Builder as TokioBuilder, Runtime as TokioRuntime};
 use tokio_util::sync::CancellationToken;
 
-use crate::certificates::Certificates;
-use crate::lifecycle_events::{Event, Events};
-use crate::lock;
-use crate::readiness::{Readiness, Waker};
-
+use crate::certificates::{Certificates, Renewal};
+use crate::event::Event;
+use crate::lifecycle_events::Events;
+use crate::readiness::Readiness;
+use crate::requests::http::{HttpRequest, HttpResponse};
+use crate::requests::websocket::{
+    WebSocketBridge, WebSocketInbound, WebSocketJob, WebSocketOutbound, websocket_channels,
+};
+use crate::requests::{EventJob, Handler, Job, JobResponse};
+use crate::sync::lock;
 use crate::transport::{
-    HttpRequest, HttpResponse, ResponseOutcome, TlsStream, append_header, client_disconnected,
-    connection_ended, is_connect, is_websocket, read_header_block, read_request, tls_accept,
-    tls_close, watch_disconnection, websocket_session, write_plain_response, write_response,
+    ResponseOutcome, TlsStream, append_header, client_disconnected, connection_ended, is_connect,
+    read_header_block, read_request, tls_accept, tls_close, watch_disconnection,
+    write_plain_response, write_response,
+};
+use crate::websocket_frames::{
+    WEBSOCKET_WRITE_TIMEOUT, WebSocketFrame, encode_websocket_frame, invalid_data,
+    parse_websocket_frame, queue_websocket_message, websocket_accept, websocket_close,
+    websocket_close_payload,
 };
 
-const MAX_WEBSOCKET_QUEUE: usize = 100;
 /// How long an idle persistent connection waits for its next request.
 const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_mins(1);
 /// How long the gateway waits after an accept error before accepting again.
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
-/// Why a handler could not answer a request.
-pub(super) type HandlerError = Box<dyn std::error::Error + Send + Sync>;
-
 pub(crate) struct Runtime {
     shared: Arc<Shared>,
+    /// The Worker's events, delivered through this gateway.
+    events: Arc<WorkerEvents>,
+    /// The renewal of the gateway's certificates, which stops first.
+    renewal: Option<Renewal>,
     gateway: Option<JoinHandle<()>>,
     tokio: Option<TokioRuntime>,
 }
@@ -92,94 +102,9 @@ impl Port {
     }
 }
 
-pub(super) trait Handler: Send + Sync {
-    /// Answers `job`, abandoning it once `stopped` is cancelled.
-    fn handle(&self, job: Job, stopped: &CancellationToken) -> Result<(), HandlerError>;
-
-    /// Delivers `event`, completing its invocation by the event's deadline.
-    fn deliver(&self, event: EventJob, stopped: &CancellationToken);
-
-    /// Starts work that lasts until `stopped` is cancelled.
-    fn start(&self, _tokio: &tokio::runtime::Handle, _stopped: &CancellationToken) {}
-}
-
-/// An event for the Worker, named by the handler it calls.
-pub(crate) struct EventJob {
-    pub(crate) name: String,
-    /// The encoded event payload.
-    pub(crate) event: Vec<u8>,
-    pub(crate) deadline: Instant,
-    /// Receives the handler's encoded reply, or why the event failed.
-    pub(crate) delivered: Sender<Result<Vec<u8>, HandlerError>>,
-}
-
-pub(super) struct Job {
-    pub(super) cancelled: CancellationToken,
-    pub(super) deadline: Option<Instant>,
-    pub(super) request: HttpRequest,
-    pub(super) response: Sender<JobResponse>,
-    pub(super) websocket: Option<WebSocketJob>,
-}
-
-pub(super) enum JobResponse {
-    Http(HttpResponse),
-    WebSocket,
-}
-
-pub(super) struct WebSocketJob {
-    pub(super) incoming: Receiver<WebSocketInbound>,
-    pub(super) outgoing: WebSocketOutgoing,
-}
-
-pub(super) struct WebSocketBridge {
-    pub(super) incoming: Sender<WebSocketInbound>,
-    pub(super) outgoing: Receiver<WebSocketOutbound>,
-    pub(super) readiness: Readiness,
-}
-
-/// Queues frames for the connection thread and wakes its readiness wait.
-///
-/// Frames sent once the connection has ended are dropped. The end reaches the
-/// handler through the job's `incoming` channel.
-pub(super) struct WebSocketOutgoing {
-    // `sender` drops before `waker`, so the final wake finds the channel disconnected.
-    sender: Sender<WebSocketOutbound>,
-    waker: Waker,
-}
-
-impl WebSocketOutgoing {
-    pub(super) fn send(&self, frame: WebSocketOutbound) {
-        if self.sender.send(frame).is_ok() {
-            self.wake();
-        }
-    }
-
-    pub(super) async fn send_async(&self, frame: WebSocketOutbound) {
-        if self.sender.send_async(frame).await.is_ok() {
-            self.wake();
-        }
-    }
-
-    fn wake(&self) {
-        // A failed wake delays the frame until the next socket event; the frame is still queued.
-        let _ = self.waker.wake();
-    }
-}
-
-pub(super) enum WebSocketInbound {
-    Message { binary: bool, payload: Vec<u8> },
-    Close { code: u16, reason: String },
-}
-
-pub(super) enum WebSocketOutbound {
-    Message { binary: bool, payload: Vec<u8> },
-    Close { code: u16, reason: String },
-    Ready,
-}
-
 impl Runtime {
     /// Serves `handler` on a loopback port, terminating TLS for `host` with
-    /// `certificates`.
+    /// `certificates`, which it renews while it runs.
     pub(crate) fn start(
         handler: Arc<dyn Handler>,
         certificates: Arc<Certificates>,
@@ -210,7 +135,10 @@ impl Runtime {
             .name("tokamak-gateway".to_owned())
             .spawn(move || gateway_loop(&gateway_shared, listener))?;
         shared.events.emit(Event::Listening { port });
+        let renewal = shared.certificates.start_renewal(shared.events.clone());
         Ok(Self {
+            events: WorkerEvents::new(Handle(Arc::clone(&shared))),
+            renewal: Some(renewal),
             shared,
             gateway: Some(gateway),
             tokio: Some(tokio_runtime),
@@ -233,6 +161,28 @@ impl Runtime {
     pub(crate) fn handle(&self) -> Handle {
         Handle(Arc::clone(&self.shared))
     }
+
+    /// What the app serves at `path`, whose body arrives by `deadline`.
+    pub(crate) fn fetch(&self, path: &str, deadline: Instant) -> Result<Vec<u8>, String> {
+        self.handle().fetch(path, deadline)
+    }
+
+    /// Delivers `_onStart` to the Worker in the background, with whether the
+    /// app is in the `foreground`.
+    pub(crate) fn deliver_start(&self, foreground: bool) {
+        self.events.start(foreground);
+    }
+
+    /// Delivers the event `name`, whose encoded data is `event`, to the
+    /// Worker, and returns its handler's encoded reply within `timeout`.
+    pub(crate) fn emit(
+        &self,
+        name: &str,
+        event: &[u8],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String> {
+        self.events.emit(name, event, timeout)
+    }
 }
 
 /// Delivers events and fetches paths through a running gateway's handler,
@@ -240,15 +190,38 @@ impl Runtime {
 pub(crate) struct Handle(Arc<Shared>);
 
 impl Handle {
-    /// Delivers the event `name`, whose JSON is `event`, to the handler on a
+    /// What the app serves at `path`, which the handler answers as it does
+    /// the `WebView`'s requests, by `deadline`.
+    pub(crate) fn fetch(&self, path: &str, deadline: Instant) -> Result<Vec<u8>, String> {
+        let shared = &self.0;
+        if !path.starts_with('/') {
+            return Err(format!("{path} is not a path the app serves"));
+        }
+        let request = get_request(&shared.host, path).map_err(|error| error.to_string())?;
+        let cancelled = shared.stopped.child_token();
+        let _request = cancelled.clone().drop_guard();
+        let response = match spawn_job(shared, request, None, cancelled, Some(deadline))
+            .recv_deadline(deadline)
+        {
+            Ok(JobResponse::Http(response)) => response,
+            Ok(JobResponse::WebSocket) => return Err(format!("GET {path} answered a WebSocket")),
+            Err(_) => return Err(format!("GET {path} timed out")),
+        };
+        if !(200..300).contains(&response.status) {
+            return Err(format!(
+                "GET {path} answered {} {}",
+                response.status, response.status_text
+            ));
+        }
+        response.body.collect(deadline)
+    }
+}
+
+impl Delivery for Handle {
+    /// Delivers the event `name`, whose encoded data is `event`, to the handler on a
     /// blocking Tokio thread, as it does a request. The handler returns by
     /// `deadline`.
-    pub(crate) fn deliver(
-        &self,
-        name: &str,
-        event: &[u8],
-        deadline: Instant,
-    ) -> Result<Vec<u8>, String> {
+    fn deliver(&self, name: &str, event: &[u8], deadline: Instant) -> Result<Vec<u8>, String> {
         let (delivered, result) = flume::bounded(1);
         let job = EventJob {
             name: name.to_owned(),
@@ -268,43 +241,8 @@ impl Handle {
         }
     }
 
-    /// What the app serves at `path`, which the handler answers as it does
-    /// the `WebView`'s requests, by `deadline`.
-    pub(crate) fn fetch(&self, path: &str, deadline: Instant) -> Result<Vec<u8>, String> {
-        let shared = &self.0;
-        if !path.starts_with('/') {
-            return Err(format!("{path} is not a path the app serves"));
-        }
-        let mut headers = HeaderMap::new();
-        append_header(&mut headers, "host", &shared.host).map_err(|error| error.to_string())?;
-        let request = HttpRequest {
-            persistent: false,
-            method: "GET".to_owned(),
-            target: path.to_owned(),
-            url: format!("https://{}{path}", shared.host),
-            headers,
-            body: None,
-        };
-        let cancelled = shared.stopped.child_token();
-        let _request = cancelled.clone().drop_guard();
-        let response = match spawn_job(shared, request, None, cancelled, Some(deadline))
-            .recv_deadline(deadline)
-        {
-            Ok(JobResponse::Http(response)) => response,
-            Ok(JobResponse::WebSocket) => return Err(format!("GET {path} answered a WebSocket")),
-            Err(_) => return Err(format!("GET {path} timed out")),
-        };
-        if !(200..300).contains(&response.status) {
-            return Err(format!(
-                "GET {path} answered {} {}",
-                response.status, response.status_text
-            ));
-        }
-        response.body.collect(deadline)
-    }
-
     /// Reports `message` as a failure, unless the gateway has stopped.
-    pub(crate) fn report_failure(&self, message: String) {
+    fn report_failure(&self, message: String) {
         if !self.0.stopped.is_cancelled() {
             self.0.events.emit(Event::Failed { message });
         }
@@ -313,6 +251,7 @@ impl Handle {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        self.renewal.take();
         self.shared.stopped.cancel();
         close_connections(&self.shared);
         let _ = TcpStream::connect(("127.0.0.1", self.port()));
@@ -767,6 +706,20 @@ fn wait_for_response(
     }
 }
 
+/// A request for what the app at `host` serves at `path`.
+fn get_request(host: &str, path: &str) -> io::Result<HttpRequest> {
+    let mut headers = HeaderMap::new();
+    append_header(&mut headers, "host", host)?;
+    Ok(HttpRequest {
+        persistent: false,
+        method: "GET".to_owned(),
+        target: path.to_owned(),
+        url: format!("https://{host}{path}"),
+        headers,
+        body: None,
+    })
+}
+
 /// Runs `request` on a blocking Tokio thread and returns where its response arrives.
 fn spawn_job(
     shared: &Arc<Shared>,
@@ -800,25 +753,6 @@ fn finish_connection(tls: &mut TlsStream, connection: &Connection) -> io::Result
     tls_close(tls)
 }
 
-pub(super) fn websocket_channels() -> io::Result<(WebSocketJob, WebSocketBridge)> {
-    let (incoming_sender, incoming_receiver) = flume::bounded(MAX_WEBSOCKET_QUEUE);
-    let (outgoing_sender, outgoing_receiver) = flume::bounded(MAX_WEBSOCKET_QUEUE);
-    let (readiness, waker) = Readiness::new()?;
-    let job = WebSocketJob {
-        incoming: incoming_receiver,
-        outgoing: WebSocketOutgoing {
-            sender: outgoing_sender,
-            waker,
-        },
-    };
-    let bridge = WebSocketBridge {
-        incoming: incoming_sender,
-        outgoing: outgoing_receiver,
-        readiness,
-    };
-    Ok((job, bridge))
-}
-
 fn execute_job(shared: &Shared, job: Job) {
     if shared.stopped.is_cancelled() {
         return;
@@ -833,3 +767,325 @@ fn execute_job(shared: &Shared, job: Job) {
 
 #[cfg(test)]
 mod tests;
+
+// Events delivered to the Worker, each named by the handler it calls.
+
+/// The handler of the event delivered inside the platform's launch.
+const BEFORE_START: &str = "_beforeStart";
+/// The handler of the event every later event waits for.
+const START: &str = "_onStart";
+/// How long the Worker has for `_onStart`.
+const START_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Where the Worker's events go.
+pub(crate) trait Delivery: Send + Sync {
+    /// Delivers the event `name`, whose encoded data is `event`, and returns
+    /// the handler's encoded reply. The handler returns by `deadline`.
+    fn deliver(&self, name: &str, event: &[u8], deadline: Instant) -> Result<Vec<u8>, String>;
+
+    /// Reports `message` as a failure.
+    fn report_failure(&self, message: String);
+}
+
+/// Delivers events to the Worker: `_beforeStart` at once, `_onStart` when the
+/// shell asks, and other events after it, with `_onResume` and `_onSuspend`
+/// one at a time.
+pub(crate) struct WorkerEvents {
+    gateway: Box<dyn Delivery>,
+    /// Whether `_onStart` has been delivered, or failed.
+    started: Mutex<bool>,
+    start_finished: Condvar,
+    /// Held while a lifecycle event is delivered.
+    lifecycle: Mutex<()>,
+}
+
+impl WorkerEvents {
+    /// The events of the Worker `gateway` delivers to.
+    pub(crate) fn new(gateway: impl Delivery + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            gateway: Box::new(gateway),
+            started: Mutex::new(false),
+            start_finished: Condvar::new(),
+            lifecycle: Mutex::new(()),
+        })
+    }
+
+    /// Delivers `_onStart` in the background, with whether the app is in the
+    /// `foreground`, and lets other events through once its handler returns.
+    pub(crate) fn start(self: &Arc<Self>, foreground: bool) {
+        let events = Arc::clone(self);
+        let spawned = thread::Builder::new()
+            .name("tokamak-start".to_owned())
+            .spawn(move || {
+                let event = format!(r#"{{"foreground":{foreground}}}"#);
+                let deadline = Instant::now() + START_DEADLINE;
+                let delivered = events.gateway.deliver(START, event.as_bytes(), deadline);
+                events.finish_start(delivered.err());
+            });
+        if let Err(error) = spawned {
+            self.finish_start(Some(error.to_string()));
+        }
+    }
+
+    /// Delivers the event `name`, whose encoded data is `event`, and returns
+    /// the handler's encoded reply, which is empty when it replies nothing.
+    /// Every event but `_beforeStart` waits for `_onStart`.
+    pub(crate) fn emit(
+        &self,
+        name: &str,
+        event: &[u8],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String> {
+        let deadline = Instant::now() + timeout;
+        if [START, ""].contains(&name) {
+            return Err(format!("{name:?} cannot be emitted"));
+        }
+        if name != BEFORE_START {
+            self.wait_for_start(name, deadline)?;
+        }
+        let lifecycle = matches!(name, "_onResume" | "_onSuspend");
+        let _turn = lifecycle.then(|| lock(&self.lifecycle));
+        self.gateway.deliver(name, event, deadline)
+    }
+
+    /// Lets events through after `_onStart`, reporting why it failed.
+    fn finish_start(&self, failure: Option<String>) {
+        if let Some(message) = failure {
+            self.gateway
+                .report_failure(format!("{START} failed: {message}"));
+        }
+        *lock(&self.started) = true;
+        self.start_finished.notify_all();
+    }
+
+    fn wait_for_start(&self, name: &str, deadline: Instant) -> Result<(), String> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (_started, waited) = self
+            .start_finished
+            .wait_timeout_while(lock(&self.started), remaining, |started| !*started)
+            .unwrap_or_else(PoisonError::into_inner);
+        if waited.timed_out() {
+            return Err(format!("{name} timed out waiting for {START}"));
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for WorkerEvents {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WorkerEvents")
+            .finish_non_exhaustive()
+    }
+}
+
+// WebSocket frames: reading and writing them, and carrying a connection's
+// messages to and from a handler.
+
+pub(crate) fn is_websocket(request: &HttpRequest) -> bool {
+    request
+        .headers
+        .get("upgrade")
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
+}
+
+pub(crate) fn websocket_session(
+    stream: &mut TlsStream,
+    key: Option<&str>,
+    bridge: WebSocketBridge,
+) -> io::Result<()> {
+    let key = key.ok_or_else(|| invalid_data("WebSocket key is missing"))?;
+    let accept = websocket_accept(key);
+    write!(
+        stream,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    )?;
+    stream.flush()?;
+    let WebSocketBridge {
+        incoming,
+        outgoing,
+        mut readiness,
+    } = bridge;
+    readiness.watch(stream.get_ref())?;
+    let mut codec = WebSocketCodec::new(ReadySocket { stream, readiness });
+    wait_for_websocket_ready(&mut codec, &outgoing)?;
+
+    // After the handler's close frame, the session reads until the client's
+    // close frame answers it.
+    let mut fragmented: Option<(u8, Vec<u8>)> = None;
+    loop {
+        flush_websocket_outbound(&mut codec, &outgoing)?;
+        match codec.read_frame()? {
+            WebSocketRead::Closed => return Ok(()),
+            WebSocketRead::Pending => codec.stream.readiness.wait(None)?,
+            WebSocketRead::Frame(frame) => match frame.opcode {
+                0x8 => {
+                    let (code, reason) = websocket_close(&frame.payload)?;
+                    codec.write_frame(frame.opcode, &frame.payload)?;
+                    let _ = incoming.send(WebSocketInbound::Close { code, reason });
+                    return Ok(());
+                }
+                0x9 => codec.write_frame(0xA, &frame.payload)?,
+                0xA => {}
+                0x0..=0x2 => queue_websocket_message(
+                    &incoming,
+                    &mut fragmented,
+                    frame.final_frame,
+                    frame.opcode,
+                    frame.payload,
+                )?,
+                _ => return Err(invalid_data("invalid WebSocket opcode")),
+            },
+        }
+    }
+}
+
+/// Non-blocking socket whose writes wait for readiness instead of failing.
+struct ReadySocket<S> {
+    stream: S,
+    readiness: Readiness,
+}
+
+impl<S: Write> ReadySocket<S> {
+    // rustls buffers the written record, so only flushing it to the socket can block.
+    fn until_ready<T>(
+        &mut self,
+        mut operation: impl FnMut(&mut S) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let deadline = Instant::now() + WEBSOCKET_WRITE_TIMEOUT;
+        loop {
+            match operation(&mut self.stream) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.readiness.wait_writable(deadline)?;
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+impl<S: Read> Read for ReadySocket<S> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buffer)
+    }
+}
+
+impl<S: Write> Write for ReadySocket<S> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.until_ready(|stream| stream.write(buffer))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.until_ready(Write::flush)
+    }
+}
+
+enum WebSocketRead {
+    Frame(WebSocketFrame),
+    Pending,
+    Closed,
+}
+
+/// The server side of a WebSocket connection to the `WebView`.
+struct WebSocketCodec<S> {
+    stream: S,
+    buffer: Vec<u8>,
+    closed: bool,
+    close_sent: bool,
+}
+
+impl<S: Read + Write> WebSocketCodec<S> {
+    fn new(stream: S) -> Self {
+        Self {
+            stream,
+            buffer: Vec::new(),
+            closed: false,
+            close_sent: false,
+        }
+    }
+
+    fn read_frame(&mut self) -> io::Result<WebSocketRead> {
+        if self.closed {
+            return Ok(WebSocketRead::Closed);
+        }
+        loop {
+            if let Some(frame) = parse_websocket_frame(&mut self.buffer, true)? {
+                return Ok(WebSocketRead::Frame(frame));
+            }
+            let mut bytes = [0; 8192];
+            match self.stream.read(&mut bytes) {
+                Ok(0) => {
+                    self.closed = true;
+                    return Ok(WebSocketRead::Closed);
+                }
+                Ok(count) => self.buffer.extend_from_slice(&bytes[..count]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    return Ok(WebSocketRead::Pending);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Writes a frame, or nothing once the session has sent its close frame.
+    fn write_frame(&mut self, opcode: u8, payload: &[u8]) -> io::Result<()> {
+        if self.close_sent {
+            return Ok(());
+        }
+        self.close_sent = opcode == 0x8;
+        self.stream
+            .write_all(&encode_websocket_frame(opcode, payload, false)?)?;
+        self.stream.flush()
+    }
+}
+
+/// Writes the handler's queued frames. A handler that ends without closing the
+/// connection has failed.
+fn flush_websocket_outbound<S: Read + Write>(
+    codec: &mut WebSocketCodec<S>,
+    outgoing: &Receiver<WebSocketOutbound>,
+) -> io::Result<()> {
+    loop {
+        let frame = match outgoing.try_recv() {
+            Ok(frame) => frame,
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) if codec.close_sent => return Ok(()),
+            Err(TryRecvError::Disconnected) => {
+                return Err(io::Error::other("WebSocket worker closed"));
+            }
+        };
+        write_outbound(codec, frame)?;
+    }
+}
+
+/// Writes the frames the handler queues until it is ready to receive.
+fn wait_for_websocket_ready<S: Read + Write>(
+    codec: &mut WebSocketCodec<S>,
+    outgoing: &Receiver<WebSocketOutbound>,
+) -> io::Result<()> {
+    loop {
+        match outgoing.recv_timeout(Duration::from_secs(30)) {
+            Ok(WebSocketOutbound::Ready) => return Ok(()),
+            Ok(frame) => write_outbound(codec, frame)?,
+            Err(_) => return Err(io::Error::other("WebSocket worker did not become ready")),
+        }
+    }
+}
+
+/// Writes a frame the handler queued.
+fn write_outbound<S: Read + Write>(
+    codec: &mut WebSocketCodec<S>,
+    frame: WebSocketOutbound,
+) -> io::Result<()> {
+    let (opcode, payload) = match frame {
+        WebSocketOutbound::Message { binary, payload } => (if binary { 0x2 } else { 0x1 }, payload),
+        WebSocketOutbound::Close { code, reason } => (0x8, websocket_close_payload(code, &reason)?),
+        WebSocketOutbound::Ready => return Ok(()),
+    };
+    codec.write_frame(opcode, &payload)
+}

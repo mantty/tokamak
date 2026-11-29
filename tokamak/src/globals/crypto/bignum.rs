@@ -4,8 +4,7 @@ use crypto_bigint::modular::{BoxedMontyForm, BoxedMontyParams};
 use crypto_bigint::{BoxedUint, NonZero, Odd, RandomBits, RandomMod, Resize};
 use crypto_primes::{Flavor, is_prime, random_prime};
 
-use super::keys::{bytes, integer};
-use super::rng;
+use super::common::rng;
 
 pub(super) fn check_prime(candidate: &[u8]) -> bool {
     let candidate = integer(candidate);
@@ -102,9 +101,22 @@ pub(super) fn mod_pow(
     Ok(bytes(&result.retrieve()))
 }
 
+/// Big-endian bytes without leading zeros, as JWK and node:crypto encode integers.
+pub(super) fn bytes(value: &BoxedUint) -> Vec<u8> {
+    value.to_be_bytes_trimmed_vartime().into_vec()
+}
+
+pub(super) fn integer(bytes: &[u8]) -> BoxedUint {
+    if bytes.is_empty() {
+        BoxedUint::zero()
+    } else {
+        BoxedUint::from_be_slice_vartime(bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::hex;
+    use super::super::common::testutil::hex;
     use super::*;
 
     #[test]

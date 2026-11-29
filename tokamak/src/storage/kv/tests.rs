@@ -1,5 +1,5 @@
 use super::{Entry, Key, KvNamespace, PutOptions, Value};
-use crate::storage::{Location, Open};
+use crate::storage::store::{Location, Open};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

@@ -1,10 +1,10 @@
-//! Runtime startup shared by the Apple and Android bridges, which receive
-//! every value as text.
+//! What the Apple and Android bridges share when starting a runtime: both
+//! receive every value as text.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::packaging::PackageLayout;
+use crate::package::PackageLayout;
 use crate::{Config, DevProxyConfig, DevelopmentConfig, Event, PluginHandler, Runtime};
 
 /// What the shell gives a runtime it starts.
@@ -15,14 +15,14 @@ pub(crate) struct Shell<P> {
     pub(crate) report: fn(&Event),
 }
 
-/// Starts a runtime serving the app packaged in `packaged_dir`.
+/// Starts a runtime serving the app packaged in the first of the four
+/// directories with `start`, which is given the runtime's configuration and
+/// the shell's event log.
 pub(crate) fn start(
-    packaged_dir: &str,
-    state_dir: &str,
-    storage_dir: &str,
-    excluded_storage_dir: &str,
+    [packaged_dir, state_dir, storage_dir, excluded_storage_dir]: [&str; 4],
     host: &str,
     shell: Shell<impl PluginHandler + 'static>,
+    start: impl FnOnce(Config, fn(&Event)) -> crate::Result<Runtime>,
 ) -> Result<Runtime, String> {
     let config = Config {
         app: PackageLayout::new(packaged_dir),
@@ -32,8 +32,7 @@ pub(crate) fn start(
         host: host.to_owned(),
         plugins: Some(Arc::new(shell.plugins)),
     };
-    let report = shell.report;
-    Runtime::start(config, move |event| report(&event)).map_err(|error| error.to_string())
+    start(config, shell.report).map_err(|error| error.to_string())
 }
 
 /// Starts a runtime forwarding requests to the development server at

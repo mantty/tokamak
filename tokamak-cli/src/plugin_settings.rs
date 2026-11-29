@@ -17,8 +17,6 @@ use serde_json::{Number, Value};
 use tokamak_cli::Platform;
 use tokamak_macros::JsType;
 
-use super::tokamak_config::{VALUE_FORM, value_problem};
-
 /// A plugin's build setting, as its manifest declares it.
 #[derive(Clone, Debug, Deserialize, JsType)]
 #[serde(try_from = "RawSetting")]
@@ -380,6 +378,16 @@ pub(crate) fn option_name(id: &str, namespace: Option<&str>, key: &str) -> Strin
         Some(namespace) => format!("{id}-{namespace}-{key}"),
         None => format!("{id}-{key}"),
     }
+}
+
+/// What a setting's text must be.
+pub(crate) const VALUE_FORM: &str =
+    "a non-empty value without surrounding whitespace or control characters";
+
+/// Why `value` cannot be a setting's text, when it cannot.
+pub(crate) fn value_problem(value: &str) -> Option<String> {
+    (value.trim().is_empty() || value != value.trim() || value.chars().any(char::is_control))
+        .then(|| format!("must be {VALUE_FORM}"))
 }
 
 #[cfg(test)]

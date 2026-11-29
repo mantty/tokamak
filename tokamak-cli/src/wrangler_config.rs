@@ -40,6 +40,18 @@ pub(crate) struct WranglerConfig {
     pub(crate) services: Vec<WranglerService>,
 }
 
+impl WranglerConfig {
+    /// The names of the bindings other than variables: assets, stores,
+    /// unsupported bindings and services, in that order.
+    pub(crate) fn binding_names(&self) -> impl Iterator<Item = &str> {
+        let assets = self.assets.iter().map(|assets| assets.binding.as_str());
+        let storage = self.storage.iter().map(WranglerStorage::name);
+        let bindings = self.bindings.iter().map(|binding| binding.name.as_str());
+        let services = self.services.iter().map(|binding| binding.binding.as_str());
+        assets.chain(storage).chain(bindings).chain(services)
+    }
+}
+
 /// A binding to a Worker's exported entrypoint.
 #[derive(Debug, Deserialize)]
 pub(crate) struct WranglerService {

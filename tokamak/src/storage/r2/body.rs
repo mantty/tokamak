@@ -5,68 +5,14 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use sha2::digest::DynDigest;
-use tokamak_macros::JsType;
 
+use super::checksum::{Algorithm, Checksum, hex};
 use super::failure::Failure;
 use super::range::Range;
-use super::{hex, random_name};
 
 /// Bytes a body read returns at most.
 const CHUNK: u64 = 1024 * 1024;
-
-/// A checksum algorithm R2 verifies.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, JsType)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Algorithm {
-    Md5,
-    Sha1,
-    Sha256,
-    Sha384,
-    Sha512,
-}
-
-impl Algorithm {
-    /// The algorithm's name in R2's messages.
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Md5 => "MD5",
-            Self::Sha1 => "SHA-1",
-            Self::Sha256 => "SHA-256",
-            Self::Sha384 => "SHA-384",
-            Self::Sha512 => "SHA-512",
-        }
-    }
-
-    /// The algorithm's field in an object's checksums.
-    const fn field(self) -> &'static str {
-        match self {
-            Self::Md5 => "md5",
-            Self::Sha1 => "sha1",
-            Self::Sha256 => "sha256",
-            Self::Sha384 => "sha384",
-            Self::Sha512 => "sha512",
-        }
-    }
-
-    fn digest(self) -> Box<dyn DynDigest + Send> {
-        match self {
-            Self::Md5 => Box::new(md5::Md5::default()),
-            Self::Sha1 => Box::new(sha1::Sha1::default()),
-            Self::Sha256 => Box::new(sha2::Sha256::default()),
-            Self::Sha384 => Box::new(sha2::Sha384::default()),
-            Self::Sha512 => Box::new(sha2::Sha512::default()),
-        }
-    }
-}
-
-/// A checksum a write provides, in lower-case hex.
-#[derive(Debug, Deserialize, JsType)]
-pub(crate) struct Checksum {
-    pub(crate) algorithm: Algorithm,
-    pub(crate) value: String,
-}
 
 /// A body being written to a new file in a directory.
 pub(crate) struct BodyWriter {
@@ -251,4 +197,11 @@ impl Drop for Pending {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+/// A random name for a version, an upload or a body file.
+pub(super) fn random_name() -> Result<String, Failure> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|error| Failure::Storage(error.to_string()))?;
+    Ok(hex(&bytes))
 }

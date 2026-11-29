@@ -7,7 +7,7 @@ use super::*;
 /// The namespace of the runtime module `fs/node/{name}`.
 pub(super) fn fs_module<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Object<'js>> {
     cached(ctx, &format!("__tokamak_node_fs_{name}"), |ctx| {
-        crate::runtime_modules::module_namespace(ctx.clone(), &format!("tokamak:fs/node/{name}"))
+        crate::modules::module_namespace(ctx.clone(), &format!("tokamak:fs/node/{name}"))
     })
 }
 
@@ -36,20 +36,20 @@ pub(super) fn cached<'js, T: FromJs<'js> + IntoJs<'js> + Clone>(
 #[derive(IntoJs, JsType)]
 #[qjs(rename_all = "camelCase")]
 pub(crate) struct DirEntryRecord {
-    name: String,
+    pub(super) name: String,
     #[qjs(rename = "type")]
-    kind: u32,
-    parent_path: String,
+    pub(super) kind: u32,
+    pub(super) parent_path: String,
 }
 
 /// What a `Stats` reports of a file.
 #[derive(IntoJs, JsType)]
 pub(crate) struct StatRecord {
     /// The file type and permission bits.
-    mode: u32,
-    size: u64,
+    pub(super) mode: u32,
+    pub(super) size: u64,
     /// Whether the file is a synthetic device.
-    device: bool,
+    pub(super) device: bool,
 }
 
 #[derive(Clone)]
@@ -125,20 +125,6 @@ pub(super) fn text_value<'js>(
     }
 }
 
-pub(super) fn validate_mode<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<()> {
-    if value.is_number() {
-        let mode: Coerced<i64> = Coerced::from_js(ctx, value)?;
-        if (0..=i64::from(u32::MAX)).contains(&*mode) {
-            return Ok(());
-        }
-    } else if let Some(string) = value.as_string()
-        && u32::from_str_radix(&string.to_string()?, 8).is_ok()
-    {
-        return Ok(());
-    }
-    Err(Exception::throw_type(ctx, "invalid file mode"))
-}
-
 pub(super) fn statfs_object<'js>(ctx: &Ctx<'js>, bigint: bool) -> rquickjs::Result<Object<'js>> {
     let object = Object::new(ctx.clone())?;
     let zero = if bigint {
@@ -161,8 +147,7 @@ pub(super) fn blob_object<'js>(
 ) -> rquickjs::Result<Object<'js>> {
     // workerd's `openAsBlob` makes its own `Blob`, whatever `globalThis.Blob` is.
     let exact_blob: Function = cached(ctx, "__tokamak_node_fs_blob", |ctx| {
-        crate::runtime_modules::module_namespace(ctx.clone(), "tokamak:network/fetch.ts")?
-            .get("exactBlob")
+        crate::modules::module_namespace(ctx.clone(), "tokamak:network/fetch.ts")?.get("exactBlob")
     })?;
     exact_blob.call((TypedArray::<u8>::new_copy(ctx.clone(), &bytes)?, mime_type))
 }
@@ -185,4 +170,50 @@ pub(super) const fn dirent_type(entry: &DirectoryEntry) -> u32 {
         NodeType::Directory => 2,
         NodeType::Symlink => 3,
     }
+}
+
+/// `bytes` as a `Buffer`, or as text in `encoding`.
+pub(super) fn output<'js>(
+    ctx: Ctx<'js>,
+    bytes: &[u8],
+    encoding: Option<&str>,
+) -> rquickjs::Result<Value<'js>> {
+    let class = buffer_class(&ctx)?;
+    let from: Function = class.get("from")?;
+    let buffer: Object = from.call((This(class), ArrayBuffer::new_copy(ctx.clone(), bytes)?))?;
+    match encoding {
+        None => Ok(buffer.into_value()),
+        Some(encoding) => {
+            let to_string: Function = buffer.get("toString")?;
+            to_string.call((This(buffer), encoding))
+        }
+    }
+}
+
+/// The `Buffer` class of `node:buffer`, loaded on first use.
+pub(super) fn buffer_class<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
+    cached(ctx, "__tokamak_node_fs_buffer", |ctx| {
+        crate::modules::module_namespace(ctx.clone(), "tokamak:node/buffer.ts")?.get("Buffer")
+    })
+}
+
+/// A promise of `result`, resolving to `undefined`.
+pub(super) fn promise_unit<'js>(
+    ctx: Ctx<'js>,
+    result: rquickjs::Result<()>,
+) -> rquickjs::Result<Promise<'js>> {
+    promise(ctx.clone(), result.map(|()| Value::new_undefined(ctx)))
+}
+
+pub(super) fn promise<'js>(
+    ctx: Ctx<'js>,
+    result: rquickjs::Result<Value<'js>>,
+) -> rquickjs::Result<Promise<'js>> {
+    let (promise, resolve, reject) = Promise::new(&ctx)?;
+    match result {
+        Ok(value) => resolve.call::<_, ()>((value,))?,
+        Err(_error) if ctx.has_exception() => reject.call::<_, ()>((ctx.catch(),))?,
+        Err(error) => return Err(error),
+    }
+    Ok(promise)
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering, fence};
 use rquickjs::{Ctx, IntoJs, Value, qjs};
 use tokamak_macros::host_function;
 
-use super::checked;
+use crate::errors::checked;
 
 unsafe extern "C" {
     fn JS_CloneSharedArrayBuffer(ctx: *mut qjs::JSContext, source: qjs::JSValue) -> qjs::JSValue;

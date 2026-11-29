@@ -11,17 +11,17 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::assets::Assets;
-use crate::dispatcher::Dispatcher;
-use crate::env_vars::{Backup, StorageBinding};
-use crate::gateway::{Handler, Job, JobResponse};
-use crate::linked::StorageDirectories;
-use crate::packaging::{
+use crate::dispatcher::testutil::dispatcher;
+use crate::package::{
     AssetManifest, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout, WorkerManifest,
-    write_worker,
 };
-use crate::quickjs::{RuntimeConfig, WorkerBundle};
+use crate::package::{Backup, StorageBinding};
+use crate::packaging::write_worker;
+use crate::requests::http::{HttpBody, HttpRequest};
+use crate::requests::{Handler, Job, JobResponse};
 use crate::storage::Storage;
-use crate::transport::{HttpBody, HttpRequest};
+use crate::storage_part::StorageDirectories;
+use crate::worker_bundle::{RuntimeConfig, WorkerBundle};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -795,10 +795,10 @@ fn response_encoding_matches_cloudflare() -> TestResult {
             .ok_or("missing encoding")?
             .to_str()?;
         let mut decoded = Vec::new();
-        let encoded =
-            crate::globals::ContentDecoder::new(encoding.as_bytes())?.is_some_and(|decoder| {
+        let encoded = crate::globals::compression::http::ContentDecoder::new(encoding.as_bytes())?
+            .is_some_and(|decoder| {
                 let body = Box::pin(std::io::Cursor::new(raw.clone()));
-                let mut reader = crate::network::decoder::DecodedBody::new(body, decoder);
+                let mut reader = crate::network::DecodedBody::new(body, decoder);
                 runtime.block_on(reader.read_to_end(&mut decoded)).is_ok()
             });
         let actual = serde_json::json!({ "encoding": encoding, "encoded": encoded, "body": String::from_utf8_lossy(if encoded { &decoded } else { &raw }) });
@@ -876,7 +876,7 @@ fn fixture_request(
     config: RuntimeConfig,
     request: HttpRequest,
 ) -> TestResult<(u16, HeaderMap, Vec<u8>, String)> {
-    let dispatcher = Dispatcher::new(worker.clone(), config);
+    let dispatcher = dispatcher(worker.clone(), config);
     let (sender, receiver) = flume::bounded(1);
     let job = Job {
         cancelled: CancellationToken::new(),

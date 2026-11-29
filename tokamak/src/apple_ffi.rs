@@ -5,7 +5,9 @@ use std::ptr;
 use std::time::Duration;
 
 use crate::bridge::{self, Shell};
-use crate::{Challenge, Decision, Event, PluginHandler, PluginReply, Runtime};
+use crate::{
+    Challenge, Config, Decision, Event, PackageLayout, PluginHandler, PluginReply, Runtime,
+};
 use p256::{SecretKey, pkcs8::DecodePrivateKey};
 
 const DECISION_DEFAULT: c_int = 0;
@@ -138,29 +140,6 @@ impl TokamakPluginHandler {
     }
 }
 
-/// Start a tokamak runtime whose Worker calls `plugins`.
-///
-/// # Safety
-///
-/// All string pointers must reference NUL-terminated UTF-8 strings.
-/// `plugins` must stay valid until the runtime stops. `error` must be
-/// writable for `error_len` bytes when non-null.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tokamak_runtime_start(
-    packaged_dir: *const c_char,
-    state_dir: *const c_char,
-    storage_dir: *const c_char,
-    excluded_storage_dir: *const c_char,
-    host: *const c_char,
-    plugins: TokamakPluginHandler,
-    error: *mut c_char,
-    error_len: usize,
-) -> *mut c_void {
-    let directories = [packaged_dir, state_dir, storage_dir, excluded_storage_dir];
-    let result = unsafe { start(directories, host, plugins) };
-    into_handle(result, error, error_len)
-}
-
 /// Start a tokamak runtime that forwards requests to a host development
 /// server, and whose development Worker calls `plugins`.
 ///
@@ -187,7 +166,7 @@ pub unsafe extern "C" fn tokamak_runtime_start_development(
 ///
 /// # Safety
 ///
-/// `handle` must be null or a live handle returned by [`tokamak_runtime_start`].
+/// `handle` must be null or a live handle returned by `tokamak_runtime_start`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokamak_runtime_port(handle: *const c_void) -> u16 {
     unsafe { runtime(handle) }.map_or(0, Runtime::port)
@@ -198,7 +177,7 @@ pub unsafe extern "C" fn tokamak_runtime_port(handle: *const c_void) -> u16 {
 ///
 /// # Safety
 ///
-/// `handle` must be null or a live handle returned by [`tokamak_runtime_start`].
+/// `handle` must be null or a live handle returned by `tokamak_runtime_start`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokamak_runtime_await_port_change(
     handle: *const c_void,
@@ -214,7 +193,7 @@ pub unsafe extern "C" fn tokamak_runtime_await_port_change(
 ///
 /// # Safety
 ///
-/// `handle` must be null or a live handle returned by [`tokamak_runtime_start`].
+/// `handle` must be null or a live handle returned by `tokamak_runtime_start`.
 /// `error` must be writable for `error_len` bytes when non-null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokamak_runtime_restore_gateway(
@@ -239,7 +218,7 @@ pub unsafe extern "C" fn tokamak_runtime_restore_gateway(
 /// # Safety
 ///
 /// `handle` must be null or a live, unconsumed handle returned by
-/// [`tokamak_runtime_start`].
+/// `tokamak_runtime_start`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokamak_runtime_stop(handle: *mut c_void) {
     if !handle.is_null() {
@@ -336,7 +315,7 @@ pub unsafe extern "C" fn tokamak_has_handler(
     else {
         return false;
     };
-    crate::has_handler(&crate::PackageLayout::new(packaged_dir), handler)
+    crate::has_handler(&PackageLayout::new(packaged_dir), handler)
 }
 
 /// Record whether the app starts in the `foreground`, and deliver `_onStart`
@@ -344,7 +323,7 @@ pub unsafe extern "C" fn tokamak_has_handler(
 ///
 /// # Safety
 ///
-/// `handle` must be null or a live handle returned by [`tokamak_runtime_start`].
+/// `handle` must be null or a live handle returned by `tokamak_runtime_start`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokamak_runtime_deliver_start(handle: *const c_void, foreground: bool) {
     if let Some(runtime) = unsafe { runtime(handle) } {
@@ -357,7 +336,7 @@ pub unsafe extern "C" fn tokamak_runtime_deliver_start(handle: *const c_void, fo
 ///
 /// # Safety
 ///
-/// `handle` must be null or a live handle returned by [`tokamak_runtime_start`].
+/// `handle` must be null or a live handle returned by `tokamak_runtime_start`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokamak_runtime_set_foreground(
     handle: *const c_void,
@@ -370,7 +349,7 @@ pub unsafe extern "C" fn tokamak_runtime_set_foreground(
 ///
 /// # Safety
 ///
-/// `handle` must be null or a live handle returned by [`tokamak_runtime_start`].
+/// `handle` must be null or a live handle returned by `tokamak_runtime_start`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokamak_runtime_is_foreground(handle: *const c_void) -> bool {
     unsafe { runtime(handle) }.is_some_and(Runtime::is_foreground)
@@ -380,7 +359,7 @@ pub unsafe extern "C" fn tokamak_runtime_is_foreground(handle: *const c_void) ->
 ///
 /// # Safety
 ///
-/// `handle` must be null or a live handle returned by [`tokamak_runtime_start`],
+/// `handle` must be null or a live handle returned by `tokamak_runtime_start`,
 /// and `payload` must reference `payload_len` readable bytes, or be null when empty.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokamak_runtime_reply(
@@ -414,7 +393,7 @@ pub unsafe extern "C" fn tokamak_runtime_reply(
 ///
 /// # Safety
 ///
-/// `handle` must be null or a live handle returned by [`tokamak_runtime_start`].
+/// `handle` must be null or a live handle returned by `tokamak_runtime_start`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tokamak_runtime_pull(handle: *const c_void, id: u64) {
     if let Some(runtime) = unsafe { runtime(handle) } {
@@ -474,12 +453,22 @@ pub unsafe extern "C" fn tokamak_runtime_client_identity(
     let Some((runtime, host)) = (unsafe { challenge_inputs(handle, host) }) else {
         return DECISION_CANCEL;
     };
-    match runtime
-        .certificates()
-        .decide(&Challenge::ClientCertificate {
-            host,
-            previous_failures,
-        }) {
+    let challenge = Challenge::ClientCertificate {
+        host,
+        previous_failures,
+    };
+    let decision = runtime.certificates().decide(&challenge);
+    unsafe { write_identity(decision, identity) }
+}
+
+/// Writes the identity `decision` presents to `identity`, returning the
+/// decision's code.
+///
+/// # Safety
+///
+/// `identity` must be writable.
+unsafe fn write_identity(decision: Decision, identity: *mut TokamakIdentity) -> c_int {
+    match decision {
         Decision::PerformDefault => DECISION_DEFAULT,
         Decision::Cancel | Decision::TrustAuthority(_) => DECISION_CANCEL,
         Decision::PresentIdentity {
@@ -527,18 +516,29 @@ pub unsafe extern "C" fn tokamak_identity_free(identity: TokamakIdentity) {
     }
 }
 
-unsafe fn start(
+/// Starts a runtime with `start` from the shell's arguments.
+///
+/// # Safety
+///
+/// All string pointers must reference NUL-terminated UTF-8 strings.
+/// `plugins` must stay valid until the runtime stops.
+pub(crate) unsafe fn start(
     [packaged_dir, state_dir, storage_dir, excluded_storage_dir]: [*const c_char; 4],
     host: *const c_char,
     plugins: TokamakPluginHandler,
+    start: impl FnOnce(Config, fn(&Event)) -> crate::Result<Runtime>,
 ) -> Result<Runtime, String> {
-    bridge::start(
+    let directories = [
         unsafe { text(packaged_dir) }.ok_or("packaged app path is not valid UTF-8")?,
         unsafe { text(state_dir) }.ok_or("state directory is not valid UTF-8")?,
         unsafe { text(storage_dir) }.ok_or("storage directory is not valid UTF-8")?,
         unsafe { text(excluded_storage_dir) }.ok_or("storage directory is not valid UTF-8")?,
+    ];
+    bridge::start(
+        directories,
         unsafe { text(host) }.ok_or("app host is not valid UTF-8")?,
         Shell { plugins, report },
+        start,
     )
 }
 
@@ -596,7 +596,9 @@ fn report(event: &Event) {
     eprintln!("tokamak {event}");
 }
 
-fn into_handle(
+/// The handle of the runtime in `result`, or null after writing why it failed
+/// to `error`.
+pub(crate) fn into_handle(
     result: Result<Runtime, String>,
     error: *mut c_char,
     error_len: usize,

@@ -4,12 +4,22 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use super::{Registry, Service};
-use crate::env_vars::ServiceBinding;
-use crate::quickjs::WorkerBundle;
+use crate::dispatcher::testutil::{Call, execute_service, registry, worker as packaged};
+use crate::package::ServiceBinding;
 use crate::tests::{Gate, native_completion};
+use crate::worker_bundle::{Service, WorkerBundle};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// The scope of an invocation that `stopped` ends, and `deadline` when there
+/// is one.
+fn scope(stopped: &CancellationToken, deadline: Option<std::time::Instant>) -> super::Scope {
+    super::Scope::within(&crate::requests::Lifetime {
+        caller: stopped.child_token(),
+        stopped: stopped.clone(),
+        deadline,
+    })
+}
 
 fn service(
     source: &str,
@@ -45,16 +55,16 @@ fn run(client: &str, server: &str) -> TestResult {
     device
         .bindings
         .insert("MAIN".into(), target("main", "default"));
-    let registry = Arc::new(Registry::new(BTreeMap::from([
+    let registry = registry(BTreeMap::from([
         ("main".into(), main),
         ("device".into(), device),
-    ])));
+    ]));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let scope = super::Scope::new(&CancellationToken::new());
-        let call = registry.invoke(
+        let scope = scope(&CancellationToken::new(), None);
+        let call = registry.run(
             target("main", "default"),
             "run".into(),
             super::Message::empty_arguments(),
@@ -352,19 +362,19 @@ export default class extends WorkerEntrypoint {
     let (sent, received) = flume::unbounded();
     let plugins = crate::plugin_calls::PluginCalls::new(Some(Arc::new(Gate(sent))));
     device.config.plugins = Some(Arc::clone(&plugins));
-    let registry = Arc::new(Registry::new(BTreeMap::from([
+    let registry = registry(BTreeMap::from([
         ("main".into(), main),
         ("device".into(), device),
-    ])));
+    ]));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         let stopped = CancellationToken::new();
-        let scope = super::Scope::new(&stopped);
+        let scope = scope(&stopped, None);
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            registry.invoke(
+            registry.run(
                 target("main", "default"),
                 "run".into(),
                 super::Message::empty_arguments(),
@@ -399,18 +409,18 @@ export default class extends WorkerEntrypoint { run() { while (true) {} } }
         "device",
         directory.path(),
     )?;
-    let registry = Arc::new(Registry::new(BTreeMap::from([("device".into(), worker)])));
+    let registry = registry(BTreeMap::from([("device".into(), worker)]));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let scope = super::Scope::until(
+        let scope = scope(
             &CancellationToken::new(),
-            std::time::Instant::now() + Duration::from_millis(100),
+            Some(std::time::Instant::now() + Duration::from_millis(100)),
         );
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            registry.invoke(
+            registry.run(
                 target("device", "default"),
                 "run".into(),
                 super::Message::empty_arguments(),
@@ -450,18 +460,18 @@ export default class extends WorkerEntrypoint {
     let (sent, received) = flume::unbounded();
     let plugins = crate::plugin_calls::PluginCalls::new(Some(Arc::new(Gate(sent))));
     worker.config.plugins = Some(Arc::clone(&plugins));
-    let registry = Arc::new(Registry::new(BTreeMap::from([("device".into(), worker)])));
+    let registry = registry(BTreeMap::from([("device".into(), worker)]));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         let stopped = CancellationToken::new();
         let _shutdown = stopped.clone().drop_guard();
-        let scope = super::Scope::new(&stopped);
+        let scope = scope(&stopped, None);
         let lifetime = scope.lifetime.clone();
         let call = tokio::spawn(async move {
             registry
-                .invoke(
+                .run(
                     target("device", "default"),
                     "run".into(),
                     super::Message::empty_arguments(),
@@ -539,14 +549,13 @@ export default class extends WorkerEntrypoint {
         let stopped = CancellationToken::new();
         let _shutdown = stopped.clone().drop_guard();
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        let scope = super::Scope::until(&stopped, deadline);
+        let scope = scope(&stopped, Some(deadline));
         let lifetime = scope.lifetime.clone();
         let (sender, responses) = flume::bounded(1);
         let execution = tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current().block_on(crate::dispatcher::execute_service(
-                &worker.bundle,
-                &worker.config,
-                super::Call {
+            tokio::runtime::Handle::current().block_on(execute_service(
+                &packaged(worker.bundle, worker.config),
+                Call {
                     entrypoint: "default".into(),
                     method: "run".into(),
                     arguments: super::Message::empty_arguments(),
@@ -615,17 +624,16 @@ export default class extends WorkerEntrypoint {
     runtime.block_on(async {
         let stopped = CancellationToken::new();
         let _shutdown = stopped.clone().drop_guard();
-        let scope = super::Scope::until(
+        let scope = scope(
             &stopped,
-            std::time::Instant::now() + Duration::from_millis(500),
+            Some(std::time::Instant::now() + Duration::from_millis(500)),
         );
         let lifetime = scope.lifetime.clone();
         let (sender, responses) = flume::bounded(1);
         let execution = tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current().block_on(crate::dispatcher::execute_service(
-                &worker.bundle,
-                &worker.config,
-                super::Call {
+            tokio::runtime::Handle::current().block_on(execute_service(
+                &packaged(worker.bundle, worker.config),
+                Call {
                     entrypoint: "default".into(),
                     method: "run".into(),
                     arguments: super::Message::empty_arguments(),

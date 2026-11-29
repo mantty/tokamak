@@ -68,37 +68,39 @@ pub(crate) fn package(
     wrangler
         .storage
         .iter()
-        .map(|binding| package_binding(binding, backup(binding, binding_settings)?, layout))
+        .map(|binding| package_binding(binding, binding_settings, layout))
         .collect()
 }
 
 fn package_binding(
     binding: &WranglerStorage,
-    backup: Backup,
+    binding_settings: &BindingSettings,
     layout: &PackageLayout,
 ) -> Result<StorageBinding> {
-    Ok(match binding {
-        WranglerStorage::Kv { name, id } => StorageBinding::Kv {
-            name: name.clone(),
-            id: id.clone(),
-            backup,
-        },
-        WranglerStorage::D1 {
-            name,
-            id,
-            migrations,
-        } => StorageBinding::D1 {
-            name: name.clone(),
-            id: id.clone(),
-            backup,
-            migrations_table: migrations.table.clone(),
-            migrations: package_migrations(name, migrations, layout)?,
-        },
-        WranglerStorage::R2 { name, id } => StorageBinding::R2 {
-            name: name.clone(),
-            id: id.clone(),
-            backup,
-        },
+    let backup = backup(binding, binding_settings)?;
+    let (name, id) = (binding.name().to_owned(), binding.store().to_owned());
+    match binding {
+        WranglerStorage::Kv { .. } => Ok(StorageBinding::Kv { name, id, backup }),
+        WranglerStorage::R2 { .. } => Ok(StorageBinding::R2 { name, id, backup }),
+        WranglerStorage::D1 { migrations, .. } => package_d1(name, id, backup, migrations, layout),
+    }
+}
+
+/// The D1 binding `name` of the database `id`, after copying its
+/// `migrations` into `layout`.
+fn package_d1(
+    name: String,
+    id: String,
+    backup: Backup,
+    migrations: &WranglerMigrations,
+    layout: &PackageLayout,
+) -> Result<StorageBinding> {
+    Ok(StorageBinding::D1 {
+        migrations_table: migrations.table.clone(),
+        migrations: package_migrations(&name, migrations, layout)?,
+        name,
+        id,
+        backup,
     })
 }
 
@@ -204,7 +206,7 @@ mod tests {
         BindingSettings, check, compare_migrations, leading_number, migration_names, package,
     };
     use crate::tokamak_config::{BindingConfig, BindingKind};
-    use crate::wrangler_config::{self, WranglerConfig, WranglerMigrations};
+    use crate::wrangler_config::{WranglerConfig, WranglerMigrations};
 
     type TestResult = anyhow::Result<()>;
 
@@ -219,7 +221,7 @@ mod tests {
     fn wrangler(root: &Path, config: &str) -> anyhow::Result<WranglerConfig> {
         let path = root.join("wrangler.json");
         fs::write(&path, config)?;
-        wrangler_config::load_config(&path)
+        crate::wrangler_config::load_config(&path)
     }
 
     fn touch(root: &Path, files: &[&str]) -> TestResult {

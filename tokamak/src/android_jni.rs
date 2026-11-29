@@ -7,7 +7,7 @@ use std::ffi::{CString, c_char, c_int};
 use std::time::Duration;
 
 use crate::bridge::{self, Shell};
-use crate::{Challenge, Decision, Event, PluginHandler, PluginReply, Runtime};
+use crate::{Challenge, Config, Decision, Event, PluginHandler, PluginReply, Runtime};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{JNI_TRUE, jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
@@ -24,7 +24,7 @@ unsafe extern "C" {
 }
 
 /// The Kotlin shell's `TokamakRuntime.Plugins`, which the Worker calls.
-struct KotlinPlugins {
+pub(crate) struct KotlinPlugins {
     vm: JavaVM,
     plugins: GlobalRef,
 }
@@ -111,30 +111,6 @@ impl KotlinPlugins {
             );
         }
     }
-}
-
-/// Start the runtime, whose Worker calls `plugins`, a
-/// `TokamakRuntime.Plugins`. Return an opaque handle, or throw on failure.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_tokamak_runtime_TokamakRuntime_nativeStart(
-    mut env: JNIEnv,
-    _: JClass,
-    packaged_dir: JString,
-    state_dir: JString,
-    storage_dir: JString,
-    excluded_storage_dir: JString,
-    host: JString,
-    plugins: JObject,
-) -> jlong {
-    let directories = [
-        &packaged_dir,
-        &state_dir,
-        &storage_dir,
-        &excluded_storage_dir,
-    ];
-    let result =
-        shell(&mut env, &plugins).and_then(|shell| start(&mut env, directories, &host, shell));
-    into_handle(&mut env, result, "runtime startup failed")
 }
 
 /// Start the development runtime, whose development Worker calls `plugins`,
@@ -378,19 +354,26 @@ pub extern "system" fn Java_com_tokamak_runtime_TokamakRuntime_nativeClientIdent
     identity(&mut env, &certificate, &private_key).unwrap_or_else(|_| null_object_array())
 }
 
-fn start(
+/// Starts a runtime with `start` from the shell's arguments.
+pub(crate) fn start(
     env: &mut JNIEnv,
     [packaged_dir, state_dir, storage_dir, excluded_storage_dir]: [&JString; 4],
     host: &JString,
     shell: Shell<KotlinPlugins>,
+    start: impl FnOnce(Config, fn(&Event)) -> crate::Result<Runtime>,
 ) -> Result<Runtime, String> {
+    let directories = [
+        text(env, packaged_dir)?,
+        text(env, state_dir)?,
+        text(env, storage_dir)?,
+        text(env, excluded_storage_dir)?,
+    ];
+    let host = text(env, host)?;
     bridge::start(
-        &text(env, packaged_dir)?,
-        &text(env, state_dir)?,
-        &text(env, storage_dir)?,
-        &text(env, excluded_storage_dir)?,
-        &text(env, host)?,
+        directories.each_ref().map(String::as_str),
+        &host,
         shell,
+        start,
     )
 }
 
@@ -408,7 +391,9 @@ fn start_development(
     )
 }
 
-fn shell(env: &mut JNIEnv, plugins: &JObject) -> Result<Shell<KotlinPlugins>, String> {
+/// What the shell gives a runtime that calls `plugins`, a
+/// `TokamakRuntime.Plugins`.
+pub(crate) fn shell(env: &mut JNIEnv, plugins: &JObject) -> Result<Shell<KotlinPlugins>, String> {
     Ok(Shell {
         plugins: KotlinPlugins::new(env, plugins)?,
         report,
@@ -453,7 +438,13 @@ fn report(event: &Event) {
     log(priority, &event.to_string());
 }
 
-fn into_handle(env: &mut JNIEnv, result: Result<Runtime, String>, failure: &str) -> jlong {
+/// The handle of the runtime in `result`, or zero after throwing why it
+/// failed.
+pub(crate) fn into_handle(
+    env: &mut JNIEnv,
+    result: Result<Runtime, String>,
+    failure: &str,
+) -> jlong {
     match result {
         Ok(runtime) => Box::into_raw(Box::new(runtime)) as jlong,
         Err(message) => {

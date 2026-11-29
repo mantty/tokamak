@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use super::node::{CodecError, Step};
+use super::codec::{CodecError, Step};
 use super::{brotli::Brotli, zlib::Zlib};
 
 /// The HTTP content codings, over the same owned native codecs as node:zlib.

@@ -86,12 +86,6 @@ impl<'js, T: IntoJs<'js> + 'js> JsPromise<'js, T> {
     }
 }
 
-impl<'js, T> JsPromise<'js, T> {
-    pub(crate) fn into_inner(self) -> Promise<'js> {
-        self.promise
-    }
-}
-
 impl<'js, T: FromJs<'js>> JsPromise<'js, T> {
     /// The promise's result, once it settles.
     pub(crate) async fn into_future(self) -> rquickjs::Result<T> {
@@ -164,6 +158,19 @@ impl crate::typescript::JsType for JsReadableStream<'_> {
 /// of two-element arrays.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StringPairs(pub(crate) Vec<(String, String)>);
+
+/// Workerd exposes HTTP header bytes as UTF-8, including replacement
+/// characters for invalid sequences, and keeps repeated fields as separate
+/// pairs.
+impl From<&hyper::header::HeaderMap> for StringPairs {
+    fn from(headers: &hyper::header::HeaderMap) -> Self {
+        let pairs = headers.iter().map(|(name, value)| {
+            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            (name.as_str().to_owned(), value)
+        });
+        Self(pairs.collect())
+    }
+}
 
 impl<'js> FromJs<'js> for StringPairs {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Self> {

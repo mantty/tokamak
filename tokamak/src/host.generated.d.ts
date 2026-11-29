@@ -181,6 +181,12 @@ declare module "tokamak:host" {
     body?: Uint8Array | undefined;
   }
 
+  export interface BindingInstallers {
+    installAssets: (arg0: string, arg1: AssetFetcher) => void;
+    installPlugins: (arg0: NativeHost, arg1: NativePlatform) => void;
+    installServices: (arg0: string[], arg1: ServiceHost) => void;
+  }
+
   export interface BodyChunk {
     payload: Uint8Array;
     failed: boolean;
@@ -196,9 +202,6 @@ declare module "tokamak:host" {
     hostRequest: (arg0: RequestDescriptor, arg1: Uint8Array | undefined) => object;
     hostResponse: (arg0: unknown) => ResponseParts;
     dispatchEvent: (arg0: object, arg1: string, arg2: Uint8Array) => Promise<unknown>;
-    installAssets: (arg0: string, arg1: AssetFetcher) => void;
-    installPlugins: (arg0: NativeHost, arg1: NativePlatform) => void;
-    installServices: (arg0: string[], arg1: ServiceHost) => void;
     invokeService: (arg0: object, arg1: string, arg2: string, arg3: JsMessage) => Promise<JsReply>;
     serviceStreams: StreamCodec;
     trackWaitUntil: (arg0: WaitUntilObserver) => void;

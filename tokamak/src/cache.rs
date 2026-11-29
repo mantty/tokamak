@@ -8,7 +8,7 @@ use tokamak_macros::{JsType, host_function};
 
 use rquickjs::{Ctx, Exception, FromJs, IntoJs, TypedArray};
 
-use crate::lock;
+use crate::sync::lock;
 use crate::typed::StringPairs;
 
 /// A cached response's status line and headers.

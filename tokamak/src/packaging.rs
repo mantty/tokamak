@@ -1,17 +1,18 @@
-//! Packaged directory layout and the formats of the files in it.
+//! Reading and writing the files of a packaged app.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::compiler::{SourceText, compile_module};
+use crate::package::WorkerEnvironment;
+use crate::package::{AssetManifest, ModuleType, PackageLayout, WorkerManifest};
 
 /// Failures reading or writing a packaged app.
 #[derive(Debug, Error)]
@@ -34,177 +35,6 @@ pub enum Error {
 
 /// Result type for package layout and bytecode operations.
 pub type Result<T> = std::result::Result<T, Error>;
-
-/// The packaged contents of a tokamak application.
-///
-/// `tokamak-cli` writes this layout and `tokamak` reads it. Both ask for paths
-/// rather than naming files.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PackageLayout {
-    root: PathBuf,
-}
-
-impl PackageLayout {
-    /// Describe the layout rooted at a packaged app directory.
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-
-    /// The packaged app directory.
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// The native-specific Worker's package.
-    #[must_use]
-    pub fn tokamak_worker(&self) -> Self {
-        Self::new(self.root.join("tokamak"))
-    }
-
-    /// The manifest describing the split `QuickJS` Worker modules.
-    #[must_use]
-    pub fn worker_manifest(&self) -> PathBuf {
-        self.root.join("worker-manifest.json")
-    }
-
-    /// The directory containing split `QuickJS` Worker modules.
-    #[must_use]
-    pub fn worker_modules(&self) -> PathBuf {
-        self.root.join("worker-modules")
-    }
-
-    /// The normalized Worker environment bindings.
-    #[must_use]
-    pub fn worker_environment(&self) -> PathBuf {
-        self.root.join("worker-environment.json")
-    }
-
-    /// The static asset routing manifest.
-    #[must_use]
-    pub fn asset_manifest(&self) -> PathBuf {
-        self.root.join("asset-manifest.json")
-    }
-
-    /// The static asset directory.
-    #[must_use]
-    pub fn assets(&self) -> PathBuf {
-        self.root.join("assets")
-    }
-
-    /// The read-only Worker `/bundle` directory.
-    #[must_use]
-    pub fn bundle(&self) -> PathBuf {
-        self.root.join("bundle")
-    }
-
-    /// The migrations packaged for the D1 binding named `binding`.
-    #[must_use]
-    pub fn d1_migrations(&self, binding: &str) -> PathBuf {
-        self.root.join("d1-migrations").join(binding)
-    }
-
-    /// Whether the packaged app serves static assets.
-    #[must_use]
-    pub fn serves_assets(&self) -> bool {
-        self.asset_manifest().is_file()
-    }
-
-    /// The bytecode of the ES module `name`.
-    pub(crate) fn worker_module(&self, name: &str) -> PathBuf {
-        self.worker_modules().join(format!("{name}.qjs"))
-    }
-}
-
-/// A packaged Worker module's type.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum ModuleType {
-    /// JavaScript ES module, packaged as bytecode.
-    #[serde(rename = "ESModule")]
-    EsModule,
-    /// Text, imported as a string.
-    Text,
-    /// Binary data, imported as an `ArrayBuffer`.
-    Data,
-}
-
-/// A packaged Worker's modules: ES modules as bytecode in
-/// [`PackageLayout::worker_modules`], Text and Data modules as files in
-/// [`PackageLayout::bundle`].
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct WorkerManifest {
-    /// Module name used to start the Worker.
-    pub entry: String,
-    /// Every module, by name, with its type.
-    pub modules: BTreeMap<String, ModuleType>,
-    /// The handlers the Tokamak worker's class defines, each a lifecycle
-    /// handler's name or a plugin's `<plugin>.<event>`, as the app's build
-    /// recorded them: the Worker runs for no other event. Without a record it
-    /// runs for every event.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handlers: Option<BTreeSet<String>>,
-}
-
-#[cfg(all(test, feature = "native"))]
-impl WorkerManifest {
-    /// A Worker of the ES modules `entry` and `others`.
-    pub(crate) fn es_modules(entry: &str, others: &[&str]) -> Self {
-        Self {
-            entry: entry.to_owned(),
-            modules: std::iter::once(&entry)
-                .chain(others)
-                .map(|name| ((*name).to_owned(), ModuleType::EsModule))
-                .collect(),
-            handlers: None,
-        }
-    }
-}
-
-/// A packaged app's static assets, in [`PackageLayout::assets`], and how
-/// requests resolve to them.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AssetManifest {
-    /// The name of the Worker's binding to the assets.
-    pub binding: String,
-    /// The content type of each asset, by its path in the assets directory.
-    pub files: BTreeMap<String, String>,
-    /// The paths HTML assets are served at.
-    pub html_handling: HtmlHandling,
-    /// What serves a path no asset serves.
-    pub not_found_handling: NotFoundHandling,
-}
-
-/// Cloudflare's `assets.html_handling`: the paths HTML assets are served at.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HtmlHandling {
-    /// `page/index.html` at `/page/` and `page.html` at `/page`.
-    #[default]
-    AutoTrailingSlash,
-    /// Both at `/page/`.
-    ForceTrailingSlash,
-    /// Both at `/page`.
-    DropTrailingSlash,
-    /// Each asset at its own path only.
-    None,
-}
-
-/// Cloudflare's `assets.not_found_handling`: what serves a path no asset
-/// serves.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NotFoundHandling {
-    /// Nothing.
-    #[default]
-    None,
-    /// `/index.html`, with status 200.
-    SinglePageApplication,
-    /// The nearest `404.html` in the path's directory or above it, with
-    /// status 404.
-    #[serde(rename = "404-page")]
-    Page404,
-}
 
 /// Package the Worker `manifest` describes, from its module files in `root`:
 /// ES modules compiled to bytecode, Text and Data modules copied into its
@@ -233,6 +63,12 @@ pub fn write_worker(layout: &PackageLayout, root: &Path, manifest: &WorkerManife
         &layout.worker_manifest(),
         &serde_json::to_vec_pretty(manifest)?,
     )
+}
+
+/// Whether the packaged app serves static assets.
+#[cfg(any(test, feature = "native"))]
+pub(crate) fn serves_assets(layout: &PackageLayout) -> bool {
+    layout.asset_manifest().is_file()
 }
 
 /// Read the packaged Worker's manifest.
@@ -324,17 +160,45 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
 
+/// Write the normalized Worker environment into an app bundle.
+///
+/// # Errors
+///
+/// Returns an error when the environment cannot be serialized or written.
+pub fn write_worker_environment(
+    layout: &PackageLayout,
+    environment: &WorkerEnvironment,
+) -> Result<()> {
+    std::fs::write(
+        layout.worker_environment(),
+        serde_json::to_vec(environment)?,
+    )?;
+    Ok(())
+}
+
+/// Read the normalized Worker environment from an app bundle.
+///
+/// # Errors
+///
+/// Returns an error when the environment cannot be read or parsed.
+#[cfg(feature = "native")]
+pub(crate) fn read_worker_environment(layout: &PackageLayout) -> Result<WorkerEnvironment> {
+    read_json(&layout.worker_environment())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
     use super::{
-        AssetManifest, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout, WorkerManifest,
-        has_handler, read_asset_manifest, read_worker_manifest, read_worker_module,
+        has_handler, read_asset_manifest, read_worker_manifest, read_worker_module, serves_assets,
         write_asset_manifest, write_worker,
     };
     use crate::compiler::{SourceText, compile_module};
+    use crate::package::{
+        AssetManifest, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout, WorkerManifest,
+    };
 
     #[test]
     fn resolves_every_path_under_the_app_root() {
@@ -360,7 +224,7 @@ mod tests {
 
     #[test]
     fn reports_no_assets_without_a_manifest() {
-        assert!(!PackageLayout::new("/apps/missing").serves_assets());
+        assert!(!serves_assets(&PackageLayout::new("/apps/missing")));
     }
 
     #[test]
@@ -471,7 +335,7 @@ mod tests {
         assert_eq!(json["htmlHandling"], "drop-trailing-slash");
         assert_eq!(json["notFoundHandling"], "404-page");
         assert_eq!(read_asset_manifest(&layout)?, manifest);
-        assert!(layout.serves_assets());
+        assert!(serves_assets(&layout));
         Ok(())
     }
 }

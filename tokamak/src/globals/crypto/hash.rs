@@ -1,5 +1,4 @@
-use hmac::digest::InvalidLength;
-use hmac::digest::{self, Digest, DynDigest};
+use hmac::digest::{self, Digest, DynDigest, InvalidLength};
 use hmac::{EagerHash, Hmac, KeyInit, Mac};
 use md5::Md5;
 use sha1::Sha1;

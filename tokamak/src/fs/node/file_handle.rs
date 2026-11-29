@@ -18,39 +18,39 @@ use crate::typed::JsReadableStream;
 #[rquickjs::class]
 pub(crate) struct FileHandleState {
     #[qjs(skip_trace)]
-    descriptor: Cell<Option<u32>>,
+    pub(super) descriptor: Cell<Option<u32>>,
 }
 
 /// What `read` resolves to.
 #[derive(IntoJs, JsType)]
 #[qjs(rename_all = "camelCase")]
 pub(crate) struct ReadResult<'js> {
-    bytes_read: usize,
-    buffer: Value<'js>,
+    pub(super) bytes_read: usize,
+    pub(super) buffer: Value<'js>,
 }
 
 /// What `readv` resolves to.
 #[derive(IntoJs, JsType)]
 #[qjs(rename_all = "camelCase")]
 pub(crate) struct ReadvResult<'js> {
-    bytes_read: usize,
-    buffers: Value<'js>,
+    pub(super) bytes_read: usize,
+    pub(super) buffers: Value<'js>,
 }
 
 /// What `write` and `writeFile` resolve to.
 #[derive(IntoJs, JsType)]
 #[qjs(rename_all = "camelCase")]
 pub(crate) struct WriteResult<'js> {
-    bytes_written: usize,
-    buffer: Value<'js>,
+    pub(super) bytes_written: usize,
+    pub(super) buffer: Value<'js>,
 }
 
 /// What `writev` resolves to.
 #[derive(IntoJs, JsType)]
 #[qjs(rename_all = "camelCase")]
 pub(crate) struct WritevResult<'js> {
-    bytes_written: usize,
-    buffers: Value<'js>,
+    pub(super) bytes_written: usize,
+    pub(super) buffers: Value<'js>,
 }
 
 #[tokamak_macros::js_methods]
@@ -233,13 +233,13 @@ impl FileHandleState {
 impl FileHandleState {
     /// The handle's descriptor, or once it is closed the error workerd's
     /// methods reject with.
-    fn open(&self, ctx: &Ctx<'_>) -> rquickjs::Result<u32> {
+    pub(super) fn open(&self, ctx: &Ctx<'_>) -> rquickjs::Result<u32> {
         self.descriptor.get().ok_or_else(|| closed_error(ctx))
     }
 }
 
 /// workerd's `EBADF` error for a method of a closed `FileHandle`.
-fn closed_error(ctx: &Ctx<'_>) -> rquickjs::Error {
+pub(super) fn closed_error(ctx: &Ctx<'_>) -> rquickjs::Error {
     let thrown = crate::errors::new_error(ctx, "Bad file descriptor").and_then(|exception| {
         let object = exception.as_object();
         object.set("code", "EBADF")?;
@@ -264,7 +264,10 @@ pub(super) fn file_handle<'js>(ctx: &Ctx<'js>, descriptor: u32) -> rquickjs::Res
 }
 
 /// A `ReadableStream` of the rest of the file `descriptor`.
-fn readable_web_stream<'js>(ctx: &Ctx<'js>, descriptor: u32) -> rquickjs::Result<Object<'js>> {
+pub(super) fn readable_web_stream<'js>(
+    ctx: &Ctx<'js>,
+    descriptor: u32,
+) -> rquickjs::Result<Object<'js>> {
     let bytes = read_descriptor(ctx, descriptor)?;
     let constructor: Constructor = ctx
         .globals()
@@ -285,4 +288,15 @@ fn readable_web_stream<'js>(ctx: &Ctx<'js>, descriptor: u32) -> rquickjs::Result
         )?,
     )?;
     constructor.construct((source,))
+}
+
+pub(super) fn open_promise<'js>(
+    ctx: Ctx<'js>,
+    input: Value<'js>,
+    flags: Opt<Value<'js>>,
+    mode: Opt<Value<'js>>,
+) -> rquickjs::Result<Promise<'js>> {
+    let handle = open_sync(ctx.clone(), input, flags, mode)
+        .and_then(|descriptor| file_handle(&ctx, descriptor));
+    promise(ctx.clone(), handle)
 }

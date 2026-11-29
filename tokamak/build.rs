@@ -6,8 +6,7 @@ use std::process::Command;
 
 use walkdir::WalkDir;
 
-#[path = "src/compiler.rs"]
-mod compiler;
+include!("src/compiler.rs");
 
 /// The script that removes the types from TypeScript modules.
 const STRIP_TYPES: &str = "../scripts/strip-types.mts";
@@ -148,7 +147,7 @@ fn write_builtin_table(
     for module in sources {
         let name = format!("tokamak:{module}");
         let source = fs::read(javascript.join(module))?;
-        let bytecode = compiler::compile_module(&name, &source, compiler::SourceText::Stripped)
+        let bytecode = compile_module(&name, &source, SourceText::Stripped)
             .map_err(|error| format!("failed to compile {name}: {error}"))?;
         let destination = output.join(format!("{module}.qjs"));
         fs::create_dir_all(destination.parent().ok_or("builtin has no directory")?)?;

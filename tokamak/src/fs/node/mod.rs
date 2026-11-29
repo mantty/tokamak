@@ -7,11 +7,11 @@
 use std::sync::{Arc, Mutex};
 
 use crate::fs::vfs::{
-    CopyOptions, DirectoryEntry, Error as VfsError, ErrorKind, MAX_PATH_LENGTH, MAX_PATH_SEGMENTS,
-    NodeType, OpenOptions, Result as VfsResult, Stat, VirtualFileSystem, escape_at,
-    escaped_in_names, normalized_path, push_escape,
+    Code, CopyOptions, DirectoryEntry, Error as VfsError, ErrorKind, MAX_PATH_LENGTH,
+    MAX_PATH_SEGMENTS, NodeType, OpenOptions, Result as VfsResult, Stat, VirtualFileSystem,
+    escape_at, escaped_in_names, normalized_path, push_escape,
 };
-use crate::lock;
+use crate::sync::lock;
 use rquickjs::function::{IntoJsFunc, Opt, Rest, This};
 use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::{
@@ -21,37 +21,70 @@ use rquickjs::{
 use rquickjs::{Coerced, FromJs, IntoJs};
 use url::Url;
 
-mod callback_api;
+mod callback_arguments;
+mod callbacks;
+mod content;
+pub(crate) mod context;
+mod descriptors;
+mod directories;
+mod errors;
 pub(crate) mod exports;
 mod file_handle;
-mod filesystem_operations;
 mod glob;
+pub(crate) mod handle;
 mod javascript_objects;
+mod links;
+mod metadata;
+mod options;
+mod paths;
+mod promises;
 mod reads;
+mod registration;
 #[cfg(test)]
 mod tests;
+mod values;
 mod writes;
 
 #[allow(clippy::wildcard_imports)]
-use callback_api::*;
+use callback_arguments::*;
+#[allow(clippy::wildcard_imports)]
+use callbacks::*;
+#[allow(clippy::wildcard_imports)]
+use content::*;
+#[allow(clippy::wildcard_imports)]
+use descriptors::*;
+#[allow(clippy::wildcard_imports)]
+use directories::*;
+#[allow(clippy::wildcard_imports)]
+use errors::*;
 #[allow(clippy::wildcard_imports)]
 use file_handle::*;
 #[allow(clippy::wildcard_imports)]
-use filesystem_operations::*;
-#[allow(clippy::wildcard_imports)]
 use glob::*;
+#[allow(clippy::wildcard_imports)]
+use handle::*;
 #[allow(clippy::wildcard_imports)]
 use javascript_objects::*;
 #[allow(clippy::wildcard_imports)]
+use links::*;
+#[allow(clippy::wildcard_imports)]
+use metadata::*;
+#[allow(clippy::wildcard_imports)]
+use options::*;
+#[allow(clippy::wildcard_imports)]
+use paths::*;
+#[allow(clippy::wildcard_imports)]
+use promises::*;
+#[allow(clippy::wildcard_imports)]
 use reads::*;
+#[allow(clippy::wildcard_imports)]
+use registration::*;
+#[allow(clippy::wildcard_imports)]
+use values::*;
 #[allow(clippy::wildcard_imports)]
 use writes::*;
 
-pub use exports::{
-    MODULE_NAME, NodeFsModule, NodeFsPromisesModule, PROMISES_MODULE_NAME, install,
-    read_bundle_file, working_directory,
-};
-use exports::{VfsHandle, VfsUserData};
+pub use handle::working_directory;
 
 /// Adds the host types that `fs/node`'s TypeScript modules use to `types`.
 #[cfg(test)]

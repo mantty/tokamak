@@ -1,10 +1,10 @@
 use std::fs;
 use std::path::Path;
 
-use super::Storage;
-use crate::env_vars::{Backup, StorageBinding};
-use crate::linked::StorageDirectories;
-use crate::packaging::PackageLayout;
+use super::catalog::Storage;
+use crate::package::PackageLayout;
+use crate::package::{Backup, StorageBinding};
+use crate::storage_part::StorageDirectories;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

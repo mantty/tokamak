@@ -1,6 +1,7 @@
 //! Packaged main and Tokamak workers and their service bindings.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -11,7 +12,7 @@ use crate::{project, storage, worker};
 
 /// Generated configurations for the application's workers.
 pub(crate) struct WorkerGraph {
-    pub(crate) main: WranglerConfig,
+    main: WranglerConfig,
     tokamak: Option<WranglerConfig>,
 }
 
@@ -21,6 +22,8 @@ pub(crate) struct CompiledWorker<'a> {
     name: &'static str,
     compiled: PathBuf,
     services: BTreeMap<String, ServiceBinding>,
+    /// The app's `bindings` option.
+    binding_settings: &'a storage::BindingSettings,
 }
 
 impl WorkerGraph {
@@ -48,19 +51,26 @@ impl WorkerGraph {
         Ok(graph)
     }
 
+    /// The main Worker's name.
+    pub(crate) fn name(&self) -> &str {
+        &self.main.name
+    }
+
     /// Configurations keyed by their packaged service names.
     pub(crate) fn workers(&self) -> impl Iterator<Item = (&'static str, &WranglerConfig)> {
         std::iter::once(("main", &self.main))
             .chain(self.tokamak.iter().map(|config| ("tokamak", config)))
     }
 
-    /// Compile each bundle independently of its late-bound environment. The
-    /// Tokamak worker runs only for the events that call its `handlers`.
-    pub(crate) fn compile(
-        &self,
+    /// Compile each bundle independently of its late-bound environment, to
+    /// package with the app's `binding_settings`. The Tokamak worker runs
+    /// only for the events that call its `handlers`.
+    pub(crate) fn compile<'a>(
+        &'a self,
         cache: &Path,
+        binding_settings: &'a storage::BindingSettings,
         handlers: impl Fn() -> Result<BTreeSet<String>>,
-    ) -> Result<Vec<CompiledWorker<'_>>> {
+    ) -> Result<Vec<CompiledWorker<'a>>> {
         let names: BTreeMap<_, _> = self
             .workers()
             .map(|(name, config)| (config.service_name.as_str(), name))
@@ -74,6 +84,7 @@ impl WorkerGraph {
                     compiled: worker::compile(&cache.join(name), config, handlers)
                         .with_context(|| format!("compile the {name} worker"))?,
                     services: service_bindings(config, &names),
+                    binding_settings,
                 })
             })
             .collect()
@@ -136,11 +147,7 @@ fn service_bindings(
 
 impl CompiledWorker<'_> {
     /// Write the bundle and environment into its application subpackage.
-    pub(crate) fn package(
-        &self,
-        app: &Path,
-        binding_settings: &storage::BindingSettings,
-    ) -> Result<()> {
+    pub(crate) fn package(&self, app: &Path) -> Result<()> {
         let layout = PackageLayout::new(app);
         let layout = if self.name == "tokamak" {
             layout.tokamak_worker()
@@ -151,7 +158,7 @@ impl CompiledWorker<'_> {
             layout.root(),
             &self.compiled,
             self.config,
-            binding_settings,
+            self.binding_settings,
             self.services.clone(),
         )
     }
@@ -160,24 +167,7 @@ impl CompiledWorker<'_> {
 fn validate_bindings(config: &WranglerConfig) -> Result<()> {
     let mut names: BTreeSet<&str> = config.vars.keys().map(String::as_str).collect();
     names.insert("TOKAMAK_RUNTIME");
-    let bindings = config
-        .assets
-        .iter()
-        .map(|assets| assets.binding.as_str())
-        .chain(
-            config
-                .storage
-                .iter()
-                .map(wrangler_config::WranglerStorage::name),
-        )
-        .chain(config.bindings.iter().map(|binding| binding.name.as_str()))
-        .chain(
-            config
-                .services
-                .iter()
-                .map(|binding| binding.binding.as_str()),
-        );
-    for name in bindings {
+    for name in config.binding_names() {
         if name.is_empty() || !names.insert(name) {
             bail!(
                 "worker {} has an empty or duplicate binding name: {name}",
@@ -229,6 +219,53 @@ fn validate_local_options(binding: &WranglerService) -> Result<()> {
     Ok(())
 }
 
+/// The Worker graph `project`'s build recorded, after warning about the
+/// bindings the packaged app lacks and checking that `binding_settings` suit
+/// its storage bindings.
+pub(crate) fn load_graph(
+    project: &Path,
+    binding_settings: &storage::BindingSettings,
+) -> Result<WorkerGraph> {
+    let graph = WorkerGraph::load(project)?;
+    for (_, config) in graph.workers() {
+        warn_unsupported_bindings(config);
+    }
+    storage::check(graph.workers().map(|(_, config)| config), binding_settings)?;
+    Ok(graph)
+}
+
+/// The entry points of the optional runtime parts an app with `wrangler`'s
+/// bindings links.
+pub(crate) fn exported_symbols<'a>(
+    workers: impl IntoIterator<Item = &'a WranglerConfig>,
+) -> &'static [&'static str] {
+    if workers.into_iter().any(|config| !config.storage.is_empty()) {
+        &[tokamak::entry_points::STORAGE_ENTRY_POINT]
+    } else {
+        &[]
+    }
+}
+
+fn warn_unsupported_bindings(wrangler: &WranglerConfig) {
+    if wrangler.bindings.is_empty() {
+        return;
+    }
+    let mut warning = String::from(
+        "\nWARNING: this app declares bindings that the packaged app does not provide.\n\n\
+         The build will continue. Avoid these bindings when running on tokamak,\n\
+         or guard their use with the appropriate platform or feature flag.\n\n\
+         Unsupported bindings:\n\n",
+    );
+    for binding in &wrangler.bindings {
+        let _ = writeln!(
+            &mut warning,
+            "  - {} ({}): the packaged app does not provide {}",
+            binding.name, binding.kind, binding.feature
+        );
+    }
+    eprintln!("{warning}");
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -236,7 +273,37 @@ mod tests {
     use anyhow::Result;
     use serde_json::{Value, json};
 
-    use super::WorkerGraph;
+    use super::{WorkerGraph, exported_symbols};
+    use crate::wrangler_config::load_config;
+
+    #[test]
+    fn exports_the_storage_entry_point_while_any_storage_binding_is_declared()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("wrangler.json");
+        for (bindings, symbols) in [
+            ("", &[][..]),
+            (
+                r#", "kv_namespaces": [{ "binding": "KV", "id": "kv" }]"#,
+                &["tokamak_storage"][..],
+            ),
+            (
+                r#", "d1_databases": [{ "binding": "DB", "database_id": "db" }]"#,
+                &["tokamak_storage"][..],
+            ),
+            (
+                r#", "r2_buckets": [{ "binding": "FILES", "bucket_name": "files" }]"#,
+                &["tokamak_storage"][..],
+            ),
+        ] {
+            fs::write(
+                &path,
+                format!(r#"{{ "name": "app", "main": "worker.js"{bindings} }}"#),
+            )?;
+            assert_eq!(exported_symbols([&load_config(&path)?]), symbols);
+        }
+        Ok(())
+    }
 
     fn project(main: &Value, native: Option<&Value>) -> Result<tempfile::TempDir> {
         let directory = tempfile::tempdir()?;

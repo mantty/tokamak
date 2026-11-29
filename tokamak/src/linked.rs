@@ -6,96 +6,35 @@
 //! not export it links without the part and everything only it uses.
 
 use std::ffi::{CStr, CString, c_void};
-use std::fmt::Debug;
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rquickjs::{Ctx, Module};
-
-use crate::env_vars::{Backup, StorageBinding};
-use crate::gateway::Handler;
-use crate::packaging::PackageLayout;
+use crate::config::DevProxyConfig;
 use crate::plugin_calls::PluginCalls;
-use crate::server::DevProxyConfig;
-
-/// The directories that hold an app's stores.
-pub(crate) struct StorageDirectories {
-    /// The stores device backups include.
-    pub(crate) included: PathBuf,
-    /// The stores device backups leave out.
-    pub(crate) excluded: PathBuf,
-    /// The stores' temporary files, which device backups leave out.
-    pub(crate) scratch: PathBuf,
-}
-
-impl StorageDirectories {
-    /// `root` for the included stores, with the other two directories in it.
-    #[cfg(test)]
-    pub(crate) fn under(root: &Path) -> Self {
-        Self {
-            included: root.to_owned(),
-            excluded: root.join("excluded"),
-            scratch: root.join("scratch"),
-        }
-    }
-
-    /// The directory of the stores with `backup`.
-    pub(crate) fn of(&self, backup: Backup) -> &Path {
-        match backup {
-            Backup::Included => &self.included,
-            Backup::Excluded => &self.excluded,
-        }
-    }
-}
-
-/// The storage part's entry point.
-pub(crate) struct StorageEntry {
-    /// Open the app's shared stores, retaining those named by any Worker.
-    pub(crate) open: fn(&StorageDirectories, &[StorageBinding]) -> OpenedCatalog,
-}
-
-pub(crate) type OpenedCatalog = io::Result<Box<dyn StorageCatalog>>;
-
-/// Application-owned stores with a separate binding view for each Worker.
-pub(crate) trait StorageCatalog {
-    fn bind(&mut self, app: &PackageLayout, bindings: &[StorageBinding]) -> OpenedStorage;
-}
-
-/// The stores the storage part opened.
-pub(crate) type OpenedStorage = io::Result<Arc<dyn StorageRuntime>>;
-
-/// The stores behind an app's storage bindings, as the runtime uses them.
-pub(crate) trait StorageRuntime: Debug + Send + Sync {
-    /// Give the request running in `ctx` the app's storage bindings.
-    fn attach(self: Arc<Self>, ctx: &Ctx<'_>) -> rquickjs::Result<()>;
-
-    /// The module `name`, when it is a storage module.
-    fn module<'js>(&self, ctx: &Ctx<'js>, name: &str) -> Option<rquickjs::Result<Module<'js>>>;
-}
+use crate::requests::Handler;
 
 /// The development part's entry point.
 pub(crate) struct DevelopmentEntry {
     /// The handler that forwards requests and events to the development
     /// server `config` names, and runs the development Worker's calls on the
     /// plugins.
-    pub(crate) handler: fn(&DevProxyConfig, Arc<PluginCalls>) -> DevelopmentHandler,
+    pub(crate) handler: DevelopmentStart,
 }
 
 /// The handler the development part created.
 pub(crate) type DevelopmentHandler = io::Result<Arc<dyn Handler>>;
 
-/// The storage part, when the app's link kept it.
-pub(crate) fn storage() -> Option<&'static StorageEntry> {
-    // SAFETY: the storage part exports its `StorageEntry` under this name.
-    unsafe { entry(crate::STORAGE_ENTRY_POINT) }
-}
+/// What creates the development part's handler.
+pub(crate) type DevelopmentStart = fn(&DevProxyConfig, Arc<PluginCalls>) -> DevelopmentHandler;
 
-/// The development part, when the app's link kept it.
-pub(crate) fn development() -> Option<&'static DevelopmentEntry> {
+/// What creates the development part's handler, when the app's link kept the
+/// part.
+pub(crate) fn development() -> Option<DevelopmentStart> {
     // SAFETY: the development part exports its `DevelopmentEntry` under this
     // name.
-    unsafe { entry(crate::DEVELOPMENT_ENTRY_POINT) }
+    let entry: Option<&DevelopmentEntry> =
+        unsafe { entry(crate::entry_points::DEVELOPMENT_ENTRY_POINT) };
+    entry.map(|entry| entry.handler)
 }
 
 /// The entry point the image containing the runtime exports as `name`.
@@ -104,7 +43,7 @@ pub(crate) fn development() -> Option<&'static DevelopmentEntry> {
 ///
 /// The symbol `name` must be an immutable `static` `T` of this build of the
 /// runtime.
-unsafe fn entry<T>(name: &str) -> Option<&'static T> {
+pub(crate) unsafe fn entry<T>(name: &str) -> Option<&'static T> {
     let name = CString::new(name).ok()?;
     let address = exported(&name)?;
     // SAFETY: the caller guarantees the symbol is a `T` that is never

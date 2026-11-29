@@ -1,7 +1,7 @@
 import "./globals.ts";
 import { createTracing } from "./tracing.ts";
 import { reportError } from "../events/web.ts";
-import type { AssetFetcher, BodyChunk, Bootstrap, NativeHost, NativePlatform, PluginReply, WaitUntilObserver } from "tokamak:host";
+import type { AssetFetcher, BindingInstallers, BodyChunk, Bootstrap, NativeHost, NativePlatform, PluginReply, WaitUntilObserver } from "tokamak:host";
 import type { NativeConnection } from "../context.ts";
 import { Request, Response, hostRequest, hostResponse } from "../network/fetch.ts";
 import { URL } from "../network/url.ts";
@@ -132,7 +132,7 @@ Object.defineProperty(globalThis, "__tokamak_drain_wait_until", {
 });
 globalThis.__tokamak_context = new ExecutionContext();
 
-export const bootstrap: Bootstrap = {
+export const bootstrap: Bootstrap & BindingInstallers = {
   hostRequest,
   hostResponse,
   dispatchEvent,

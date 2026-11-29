@@ -7,9 +7,9 @@ use super::*;
 
 /// The bytes `offset..offset + length` of the memory a read fills.
 pub(super) struct ReadTarget<'js> {
-    bytes: WritableBytes<'js>,
-    offset: usize,
-    length: usize,
+    pub(super) bytes: WritableBytes<'js>,
+    pub(super) offset: usize,
+    pub(super) length: usize,
 }
 
 /// The ranges a read fills, in order, and the position to read them from.
@@ -23,14 +23,14 @@ pub(super) struct ReadRequest<'js> {
 /// `readSync` checks them.
 pub(super) struct ReadFields<'js> {
     pub(super) buffer: Value<'js>,
-    offset: Value<'js>,
-    length: Value<'js>,
-    position: Value<'js>,
+    pub(super) offset: Value<'js>,
+    pub(super) length: Value<'js>,
+    pub(super) position: Value<'js>,
 }
 
 impl<'js> ReadFields<'js> {
     /// All `size` bytes of `buffer`, read from the descriptor's own position.
-    fn whole(ctx: &Ctx<'js>, buffer: Value<'js>, size: f64) -> Self {
+    pub(super) fn whole(ctx: &Ctx<'js>, buffer: Value<'js>, size: f64) -> Self {
         Self {
             buffer,
             offset: Value::new_int(ctx.clone(), 0),
@@ -78,7 +78,7 @@ impl<'js> ReadFields<'js> {
 
     /// workerd's checks of the offset, length and position, named with
     /// `prefix`.
-    fn validate(&self, ctx: &Ctx<'js>, prefix: &str) -> rquickjs::Result<()> {
+    pub(super) fn validate(&self, ctx: &Ctx<'js>, prefix: &str) -> rquickjs::Result<()> {
         validate_uint32(ctx, &self.offset, &format!("{prefix}offset"))?;
         validate_uint32(ctx, &self.length, &format!("{prefix}length"))?;
         validate_position(ctx, self.position.clone(), &format!("{prefix}position"))?;
@@ -148,7 +148,7 @@ pub(super) fn callback_read<'js>(
 /// workerd reads the arguments after the buffer: `(callback)`,
 /// `(options, callback)`, `(offset, callback)` or
 /// `(offset, length, position, callback)`.
-fn buffer_read<'js>(
+pub(super) fn buffer_read<'js>(
     ctx: &Ctx<'js>,
     buffer: Value<'js>,
     args: &[Value<'js>],
@@ -225,18 +225,11 @@ pub(super) fn file_handle_read<'js>(
     Ok(fields)
 }
 
-/// The argument at `index`, `undefined` when there is none.
-fn argument<'js>(ctx: &Ctx<'js>, args: &[Value<'js>], index: usize) -> Value<'js> {
-    args.get(index)
-        .cloned()
-        .unwrap_or_else(|| Value::new_undefined(ctx.clone()))
-}
-
 /// The fields of the read options `options`, as workerd destructures them:
 /// `{ buffer = Buffer.alloc(16384), offset = 0, length = buffer.byteLength -
 /// offset, position = null }`, with `buffer` taken from the arguments instead
 /// when the read names one.
-fn options_fields<'js>(
+pub(super) fn options_fields<'js>(
     ctx: &Ctx<'js>,
     options: &Value<'js>,
     buffer: Option<Value<'js>>,
@@ -272,7 +265,7 @@ fn options_fields<'js>(
 }
 
 /// `{ buffer, ...options }`.
-fn with_buffer<'js>(
+pub(super) fn with_buffer<'js>(
     ctx: &Ctx<'js>,
     buffer: Value<'js>,
     options: &Value<'js>,
@@ -288,38 +281,11 @@ fn with_buffer<'js>(
     Ok(merged.into_value())
 }
 
-/// `value[name]`, which throws for `null` and `undefined`. Of the primitives,
-/// only a string has a property a read asks for: its `length`.
-fn property<'js>(ctx: &Ctx<'js>, value: &Value<'js>, name: &str) -> rquickjs::Result<Value<'js>> {
-    if let Some(object) = value.as_object() {
-        return object.get(name);
-    }
-    if value.is_null() || value.is_undefined() {
-        let kind = if value.is_null() { "null" } else { "undefined" };
-        return Err(Exception::throw_type(
-            ctx,
-            &format!("cannot read property '{name}' of {kind}"),
-        ));
-    }
-    match value.as_string() {
-        Some(string) if name == "length" => string.to_string()?.encode_utf16().count().into_js(ctx),
-        _ => Ok(Value::new_undefined(ctx.clone())),
-    }
-}
-
-/// Whether `value instanceof Number`.
-fn is_number_object<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<bool> {
-    let number: Value = ctx.globals().get("Number")?;
-    Ok(value
-        .as_object()
-        .is_some_and(|object| object.is_instance_of(&number)))
-}
-
 /// Whether the callback `fs.read` range `offset`, `length` falls outside a
 /// buffer of `size` bytes, by workerd's check. The length can still be any
 /// value the caller passed, so the check keeps JavaScript's comparison and
 /// addition.
-fn outside_buffer<'js>(
+pub(super) fn outside_buffer<'js>(
     ctx: &Ctx<'js>,
     offset: &Value<'js>,
     length: &Value<'js>,
@@ -330,7 +296,7 @@ fn outside_buffer<'js>(
 }
 
 /// `Buffer.alloc(16384)`, the buffer a read fills when given none.
-fn new_read_buffer<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+pub(super) fn new_read_buffer<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
     let class = buffer_class(ctx)?;
     let alloc: Function = class.get("alloc")?;
     alloc.call((This(class), 16_384))
@@ -338,14 +304,14 @@ fn new_read_buffer<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
 
 /// The `byteLength` of `buffer`, which must be a `Buffer`, `TypedArray` or
 /// `DataView`.
-fn view_byte_length<'js>(ctx: &Ctx<'js>, buffer: &Value<'js>) -> rquickjs::Result<f64> {
+pub(super) fn view_byte_length<'js>(ctx: &Ctx<'js>, buffer: &Value<'js>) -> rquickjs::Result<f64> {
     if !is_array_buffer_view(buffer) {
         return Err(invalid_buffer(ctx, "buffer"));
     }
     Object::from_value(buffer.clone())?.get("byteLength")
 }
 
-fn invalid_buffer(ctx: &Ctx<'_>, name: &str) -> rquickjs::Error {
+pub(super) fn invalid_buffer(ctx: &Ctx<'_>, name: &str) -> rquickjs::Error {
     throw_type_error(
         ctx,
         "ERR_INVALID_ARG_TYPE",
@@ -382,7 +348,9 @@ pub(super) fn read_views<'js>(
     }
     let position = file_position(ctx, read.position.clone())?;
     let lengths: Vec<usize> = read.targets.iter().map(|target| target.length).collect();
-    let chunks = vfs_call(ctx, "read", |vfs| vfs.readv(descriptor, &lengths, position))?;
+    let chunks = vfs_call(ctx, "read", |vfs| {
+        vfs.files.readv(descriptor, &lengths, position)
+    })?;
     let mut total = 0;
     for (target, bytes) in read.targets.iter().zip(chunks) {
         target.bytes.write(target.offset, &bytes);
@@ -394,7 +362,7 @@ pub(super) fn read_views<'js>(
 /// The offset, length and position a read's trailing `args` give before they
 /// are validated: from an options object (the default), or from a number
 /// offset and the arguments after it.
-fn read_fields<'js>(
+pub(super) fn read_fields<'js>(
     ctx: &Ctx<'js>,
     byte_length: f64,
     args: Vec<Value<'js>>,
@@ -448,7 +416,7 @@ fn read_fields<'js>(
 }
 
 /// `byteLength - offset`, the length a read from `offset` defaults to.
-fn remaining_length<'js>(
+pub(super) fn remaining_length<'js>(
     ctx: &Ctx<'js>,
     byte_length: f64,
     offset: &Value<'js>,
@@ -459,13 +427,16 @@ fn remaining_length<'js>(
 
 /// The range `view` covers in its `ArrayBuffer`, as the engine holds it:
 /// workerd's native reads ignore properties a Worker defines on the view.
-fn view_target<'js>(ctx: &Ctx<'js>, view: &Value<'js>) -> rquickjs::Result<ReadTarget<'js>> {
-    let parts = crate::globals::view_parts(ctx, view)?;
+pub(super) fn view_target<'js>(
+    ctx: &Ctx<'js>,
+    view: &Value<'js>,
+) -> rquickjs::Result<ReadTarget<'js>> {
+    let parts = crate::globals::buffers::view_parts(ctx, view)?;
     buffer_target(ctx, parts.buffer.0, parts.offset, parts.length)
 }
 
 /// The bytes `offset..offset + length` of the `ArrayBuffer` `buffer`.
-fn buffer_target<'js>(
+pub(super) fn buffer_target<'js>(
     ctx: &Ctx<'js>,
     buffer: Value<'js>,
     offset: usize,
@@ -480,4 +451,38 @@ fn buffer_target<'js>(
         offset,
         length,
     })
+}
+
+pub(super) struct WritableBytes<'js> {
+    pub(super) _value: Value<'js>,
+    pub(super) ptr: *mut u8,
+    pub(super) len: usize,
+}
+
+/// The memory of the `ArrayBuffer` `value`.
+pub(super) fn writable_bytes<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+) -> rquickjs::Result<WritableBytes<'js>> {
+    let buffer = ArrayBuffer::from_value(value.clone())
+        .ok_or_else(|| Exception::throw_type(ctx, "buffer must be an ArrayBuffer"))?;
+    let raw = buffer
+        .as_raw()
+        .ok_or_else(|| Exception::throw_type(ctx, "buffer is detached"))?;
+    Ok(WritableBytes {
+        _value: value,
+        ptr: raw.ptr.as_ptr(),
+        len: raw.len,
+    })
+}
+
+impl WritableBytes<'_> {
+    pub(super) fn write(&self, offset: usize, bytes: &[u8]) {
+        // QuickJS keeps the typed array alive for the duration of this native
+        // call, so the raw view remains valid while we copy into it.
+        unsafe {
+            std::slice::from_raw_parts_mut(self.ptr.add(offset), bytes.len())
+                .copy_from_slice(bytes);
+        }
+    }
 }

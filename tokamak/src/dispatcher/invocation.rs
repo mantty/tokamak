@@ -1,15 +1,17 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rquickjs::class::Trace;
-use rquickjs::{AsyncContext, AsyncRuntime, Class, Ctx, JsLifetime};
+use rquickjs::{AsyncContext, AsyncRuntime, Class, Ctx, Function, JsLifetime, Promise};
 
-use super::{Bootstrap, drain_wait_until, js_exception};
+use super::failure::{finish_promise, global, js_error, js_exception};
 use crate::event_loop::AwaitedPromise;
 use crate::quickjs::Error;
-use crate::services::{Lifetime, Streams};
+use crate::requests::Lifetime;
+use crate::services::{Scope, Streams};
+use crate::typed::JsFunction;
 
 /// An invocation's registered work and execution deadline.
 pub(super) struct Invocation {
@@ -21,14 +23,18 @@ pub(super) struct Invocation {
 }
 
 impl Invocation {
-    pub(super) fn new(lifetime: Lifetime, streams: Arc<Streams>) -> Arc<Self> {
-        Arc::new(Self {
-            lifetime,
+    /// An invocation that lasts for `lifetime`, and the scope of the service
+    /// calls it makes.
+    pub(super) fn start(lifetime: &Lifetime) -> (Scope, Arc<Self>) {
+        let services = Scope::within(lifetime);
+        let invocation = Arc::new(Self {
+            lifetime: lifetime.clone(),
             retained: AtomicUsize::new(0),
             background: OnceLock::new(),
             caller_interrupted: AtomicBool::new(false),
-            streams,
-        })
+            streams: Arc::clone(&services.streams),
+        });
+        (services, invocation)
     }
 
     pub(super) fn interrupted(&self) -> bool {
@@ -61,13 +67,13 @@ impl Invocation {
     pub(super) fn track_wait_until<'js>(
         self: &Arc<Self>,
         ctx: &Ctx<'js>,
-        bootstrap: &Bootstrap<'js>,
+        track: &JsFunction<'js, (Class<'js, WaitUntilObserver>,)>,
     ) -> Result<(), Error> {
         let observer = WaitUntilObserver {
             invocation: Arc::clone(self),
         };
         Class::instance(ctx.clone(), observer)
-            .and_then(|observer| bootstrap.track_wait_until.call((observer,)))
+            .and_then(|observer| track.call((observer,)))
             .map_err(|error| js_exception(ctx, "waitUntil observer", error))
     }
 
@@ -91,6 +97,14 @@ impl Invocation {
     }
 }
 
+async fn drain_wait_until(ctx: &Ctx<'_>) -> Result<(), Error> {
+    let drain: Function = global(ctx, "__tokamak_drain_wait_until")?;
+    let pending: Promise = drain
+        .call(())
+        .map_err(|error| js_error("waitUntil", error))?;
+    finish_promise(ctx, pending, "waitUntil").await
+}
+
 /// Counts an invocation's `waitUntil` work that has not settled.
 #[derive(Trace, JsLifetime)]
 #[rquickjs::class]
@@ -108,6 +122,42 @@ impl WaitUntilObserver {
             self.invocation.retained.fetch_add(1, Ordering::AcqRel);
         } else {
             self.invocation.retained.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// How an invocation's lifetime ends.
+impl Lifetime {
+    pub(crate) fn background_deadline(&self) -> Instant {
+        let maximum = Instant::now() + Duration::from_secs(30);
+        self.deadline
+            .map_or(maximum, |deadline| deadline.min(maximum))
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.stopped.is_cancelled()
+            || self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        tokio::select! {
+            () = self.caller.cancelled() => {},
+            () = self.terminated() => {},
+        }
+    }
+
+    pub(crate) async fn terminated(&self) {
+        let expiry = async {
+            match self.deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = self.stopped.cancelled() => {},
+            () = expiry => {},
         }
     }
 }

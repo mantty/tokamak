@@ -1,18 +1,20 @@
 //! Development-session orchestration.
 
-use std::fs;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command as ProcessCommand, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{fs, thread};
 
 use anyhow::{Context, Result, bail};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
 use tokamak_cli::Platform;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -21,13 +23,16 @@ use tokio_rustls::client::TlsStream;
 use tokio_util::either::Either;
 
 use super::devices::{
-    PreparedDevice, install_and_launch_android, install_and_launch_ios_device,
+    self, PreparedDevice, install_and_launch_android, install_and_launch_ios_device,
     install_and_launch_ios_simulator,
 };
 use super::packs::PlatformPack;
 use super::paths::{command_path, command_program};
+use super::requests::{
+    DevSessionRequest, DevelopmentConnection, DevelopmentRequest, DevelopmentSummary,
+};
 use super::vite::{ConfigReport, PLUGIN_HINT, ServerReport, VitePlugin};
-use super::{devices, pinned_tls, pipeline, plugins, settings};
+use super::{development_build, settings};
 
 const SERVER_READY_TIMEOUT: Duration = Duration::from_mins(1);
 const APP_CONNECTION_TIMEOUT: Duration = Duration::from_mins(1);
@@ -36,38 +41,26 @@ const SERVER_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const PROCESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const RELAY_HEADER_LIMIT: usize = 64 * 1024;
 
-/// Development command inputs collected by the CLI.
-pub(crate) struct Request {
-    pub(crate) device_id: String,
-    pub(crate) project_dir: PathBuf,
-    pub(crate) platform_pack_dir: Option<PathBuf>,
-    pub(crate) top: settings::TopOptions,
-    pub(crate) namespaced_options: settings::NamespacedOptions,
-    /// The project's plugins.
-    pub(crate) plugins: Vec<plugins::Plugin>,
-    pub(crate) host_address: Option<String>,
-    pub(crate) command: Vec<std::ffi::OsString>,
-}
-
 /// Run one development session until the framework process or native app
 /// exits.
-pub(crate) fn run(request: &Request) -> Result<()> {
+pub(crate) fn run(request: &DevSessionRequest) -> Result<()> {
     validate_request(request)?;
     let shutdown = shutdown_flag()?;
-    let project = fs::canonicalize(&request.project_dir).with_context(|| {
+    let options = &request.project;
+    let project = fs::canonicalize(&options.project_dir).with_context(|| {
         format!(
             "resolve project directory: {}",
-            request.project_dir.display()
+            options.project_dir.display()
         )
     })?;
     let device = devices::prepare(&request.device_id)?;
-    let pack = PlatformPack::load(device.platform, request.platform_pack_dir.as_deref())?;
-    pipeline::check_settings(
-        &request.top,
-        &request.namespaced_options,
+    let pack = PlatformPack::load(device.platform, options.platform_pack_dir.as_deref())?;
+    settings::check(
+        &options.top,
+        &options.namespaced_options,
         device.platform,
         &pack.manifest,
-        &request.plugins,
+        &options.plugins,
     )?;
     let relay_host = relay_host(&device, request.host_address.as_deref())?;
     if device.platform == Platform::Ios && request.host_address.is_none() {
@@ -141,21 +134,21 @@ fn usable_ipv4_address(addresses: impl IntoIterator<Item = Ipv4Addr>) -> Option<
     })
 }
 
-fn validate_request(request: &Request) -> Result<()> {
+fn validate_request(request: &DevSessionRequest) -> Result<()> {
     if request.command.is_empty() {
         bail!("a development command is required after `--`, for example `-- astro dev`");
     }
-    if !request.project_dir.is_dir() {
+    if !request.project.project_dir.is_dir() {
         bail!(
             "project directory does not exist: {}",
-            request.project_dir.display()
+            request.project.project_dir.display()
         );
     }
     Ok(())
 }
 
 struct DevelopmentSession<'a> {
-    request: &'a Request,
+    request: &'a DevSessionRequest,
     project: &'a Path,
     pack: &'a PlatformPack,
     device: &'a PreparedDevice,
@@ -164,6 +157,17 @@ struct DevelopmentSession<'a> {
     session_token: &'a str,
     framework: &'a mut Child,
     shutdown: &'a AtomicBool,
+}
+
+impl DevelopmentSession<'_> {
+    /// How the app on the session's device reaches `relay`.
+    fn connection(&self, relay: &DevRelay) -> DevelopmentConnection<'_> {
+        DevelopmentConnection {
+            endpoint: relay.device_endpoint(),
+            session_token: self.session_token,
+            device_id: &self.device.id,
+        }
+    }
 }
 
 fn run_session(session: &mut DevelopmentSession<'_>) -> Result<()> {
@@ -181,18 +185,14 @@ fn run_session(session: &mut DevelopmentSession<'_>) -> Result<()> {
         session.session_token.to_owned(),
         session.relay_host,
     )?;
-    let summary = pipeline::run_development(&pipeline::DevelopmentRequest {
+    let summary = development_build::run_development(&DevelopmentRequest {
         platform: session.device.platform,
         project: session.project,
         pack: session.pack,
+        options: &session.request.project,
         tokamak: &tokamak,
         worker_name: &report.worker_name,
-        endpoint: &relay.device_endpoint(),
-        session_token: session.session_token,
-        device_id: &session.device.id,
-        top: &session.request.top,
-        namespaced_options: &session.request.namespaced_options,
-        plugins: &session.request.plugins,
+        connection: session.connection(&relay),
     })?;
     if session.shutdown.load(Ordering::Acquire) {
         stop_process(session.framework)?;
@@ -506,12 +506,12 @@ fn terminate_process_tree(child: &mut Child) -> Result<()> {
 }
 
 fn launch_app(
-    summary: &pipeline::DevelopmentSummary,
+    summary: &DevelopmentSummary,
     device: &PreparedDevice,
     relay_port: u16,
 ) -> Result<LaunchedApp> {
     let (id, bundle, identifier) = (&device.id, &summary.bundle_dir, &summary.identifier);
-    match summary.platform {
+    match device.platform {
         Platform::Macos => return launch_macos(summary),
         Platform::Windows => return launch_windows(summary),
         Platform::IosSimulator => install_and_launch_ios_simulator(id, bundle, identifier)?,
@@ -521,7 +521,7 @@ fn launch_app(
     Ok(LaunchedApp::detached())
 }
 
-fn launch_macos(summary: &pipeline::DevelopmentSummary) -> Result<LaunchedApp> {
+fn launch_macos(summary: &DevelopmentSummary) -> Result<LaunchedApp> {
     let executable = summary
         .bundle_dir
         .join("Contents/MacOS")
@@ -534,7 +534,7 @@ fn launch_macos(summary: &pipeline::DevelopmentSummary) -> Result<LaunchedApp> {
     Ok(LaunchedApp::process(process))
 }
 
-fn launch_windows(summary: &pipeline::DevelopmentSummary) -> Result<LaunchedApp> {
+fn launch_windows(summary: &DevelopmentSummary) -> Result<LaunchedApp> {
     let executable = summary.bundle_dir.join(format!("{}.exe", summary.app_slug));
     let process = ProcessCommand::new(&executable)
         .spawn()
@@ -679,7 +679,7 @@ fn pinned_connector(certificates: &str) -> Result<TlsConnector> {
             "the development server uses HTTPS, but the tokamak Vite plugin found no certificate in Vite's `server.https.cert`, which tok dev needs to trust the server"
         );
     }
-    let config = pinned_tls::client_config(certificates)?;
+    let config = client_config(certificates)?;
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
@@ -728,9 +728,12 @@ impl Upstream {
     /// bytes to send it first: the dev socket for a marked request, and
     /// otherwise the development server.
     async fn connect(&self, initial: Vec<u8>) -> io::Result<(ServerStream, Vec<u8>)> {
-        let marked = header_values(&initial, tokamak::DEV_SOCKET_HEADER.as_bytes())
-            .next()
-            .is_some();
+        let marked = header_values(
+            &initial,
+            tokamak::native_protocol::DEV_SOCKET_HEADER.as_bytes(),
+        )
+        .next()
+        .is_some();
         if marked {
             let request = rewrite_request(&initial, None)?;
             let socket = TcpStream::connect((Ipv4Addr::LOCALHOST, self.socket_port)).await?;
@@ -946,9 +949,88 @@ fn header_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&line[..separator], &line[separator + 1..]))
 }
 
+// TLS client configuration that trusts exactly the certificates it is given.
+
+/// A client configuration that trusts a server only when its end-entity
+/// certificate is one of `certificates`.
+fn client_config(certificates: Vec<CertificateDer<'static>>) -> Result<ClientConfig, Error> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = PinnedCertificates {
+        certificates,
+        provider: Arc::clone(&provider),
+    };
+    Ok(ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth())
+}
+
+#[derive(Debug)]
+struct PinnedCertificates {
+    certificates: Vec<CertificateDer<'static>>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for PinnedCertificates {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        if self
+            .certificates
+            .iter()
+            .any(|certificate| **certificate == **end_entity)
+        {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(Error::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls12_signature(
+            message,
+            certificate,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls13_signature(
+            message,
+            certificate,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::io::{Read, Write};
     use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
     #[cfg(unix)]
@@ -956,13 +1038,14 @@ mod tests {
     use std::sync::Arc;
     #[cfg(unix)]
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
     use std::time::Duration;
+    use std::{fs, thread};
 
     use anyhow::Context;
     use rustls::pki_types::PrivatePkcs8KeyDer;
     use rustls::{ServerConnection, StreamOwned};
     use serde_json::{Value, json};
+    use tokamak_cli::Platform;
 
     use super::{
         DevRelay, FollowedServer, PreparedDevice, ServerEndpoint, Upstream, VitePlugin, authorized,
@@ -973,7 +1056,6 @@ mod tests {
         configure_process_group, process_group_is_running, stop_process, wait_for_app_connection,
         wait_for_plugin,
     };
-    use tokamak_cli::Platform;
 
     /// A relay to a server and dev socket that accept no connections, and the
     /// plugin, in a temporary directory, having reported them and no options.
@@ -1299,8 +1381,7 @@ mod tests {
         fs::write(&executable, "#!/bin/sh\nsleep 10\n")?;
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
 
-        let summary = super::pipeline::DevelopmentSummary {
-            platform: Platform::Macos,
+        let summary = super::DevelopmentSummary {
             bundle_dir: temporary.path().to_owned(),
             app_slug: "my-app".to_owned(),
             identifier: "com.example.my-app".to_owned(),
@@ -1326,7 +1407,7 @@ mod tests {
             &executable,
         )?;
 
-        let summary = super::pipeline::DevelopmentSummary {
+        let summary = super::DevelopmentSummary {
             platform: Platform::Windows,
             bundle_dir: temporary.path().to_owned(),
             app_slug: "my-app".to_owned(),

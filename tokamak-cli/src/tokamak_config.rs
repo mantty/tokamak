@@ -1,17 +1,18 @@
 //! The app's tokamak configuration: the options of the tokamak Vite plugin.
 
+use super::plugin_settings::value_problem;
+use super::plugins::valid_plugin_id;
+use super::splash;
+use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
+use tokamak_cli::{Platform, VariableKind, is_valid_key};
 
-use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde_json::Value;
 use tokamak::Backup;
-use tokamak_cli::{Platform, VariableKind, is_valid_key};
-
-use super::plugins::valid_plugin_id;
-use super::splash;
 
 /// The app's tokamak configuration.
 #[derive(Debug, Eq, PartialEq)]
@@ -318,16 +319,6 @@ fn validate_name(field: &str, value: String) -> Result<String> {
         Some(problem) => Err(invalid(format!("{field} {problem}"))),
         None => Ok(value),
     }
-}
-
-/// What a setting's text must be.
-pub(crate) const VALUE_FORM: &str =
-    "a non-empty value without surrounding whitespace or control characters";
-
-/// Why `value` cannot be a setting's text, when it cannot.
-pub(crate) fn value_problem(value: &str) -> Option<String> {
-    (value.trim().is_empty() || value != value.trim() || value.chars().any(char::is_control))
-        .then(|| format!("must be {VALUE_FORM}"))
 }
 
 /// `value` if it can be a setting's text, or else why not, naming its `source`.

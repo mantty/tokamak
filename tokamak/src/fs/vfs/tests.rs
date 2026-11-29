@@ -5,6 +5,16 @@ use super::{
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// Opens for reading only.
+const READ: OpenOptions = OpenOptions {
+    read: true,
+    write: false,
+    append: false,
+    create: false,
+    exclusive: false,
+    truncate: false,
+};
+
 fn vfs(bundle: &std::path::Path) -> VirtualFileSystem {
     VirtualFileSystem::new(Bundle::new(bundle))
 }
@@ -57,27 +67,27 @@ fn implements_devices() -> TestResult {
         OpenOptions {
             read: true,
             write: true,
-            ..OpenOptions::default()
+            ..READ
         },
     )?;
-    assert!(vfs.read(null, 8, None)?.is_empty());
-    assert_eq!(vfs.write(null, b"ignored", None)?, 7);
-    vfs.close(null);
+    assert!(vfs.files.read(null, 8, None)?.is_empty());
+    assert_eq!(vfs.files.write(null, b"ignored", None)?, 7);
+    vfs.files.close(null);
 
-    let zero = vfs.open("/dev/zero", OpenOptions::default())?;
-    assert_eq!(vfs.read(zero, 3, None)?, vec![0, 0, 0]);
-    vfs.close(zero);
+    let zero = vfs.open("/dev/zero", READ)?;
+    assert_eq!(vfs.files.read(zero, 3, None)?, vec![0, 0, 0]);
+    vfs.files.close(zero);
 
     let full = vfs.open(
         "/dev/full",
         OpenOptions {
             read: true,
             write: true,
-            ..OpenOptions::default()
+            ..READ
         },
     )?;
-    assert_eq!(vfs.read(full, 2, None)?, vec![0, 0]);
-    let Err(error) = vfs.write(full, b"x", None) else {
+    assert_eq!(vfs.files.read(full, 2, None)?, vec![0, 0]);
+    let Err(error) = vfs.files.write(full, b"x", None) else {
         return Err("/dev/full accepted a write".into());
     };
     assert_eq!(error.kind(), ErrorKind::NoSpace);
@@ -105,13 +115,13 @@ fn handles_symlinks_and_descriptors() -> TestResult {
         OpenOptions {
             read: true,
             write: true,
-            ..OpenOptions::default()
+            ..READ
         },
     )?;
-    assert_eq!(vfs.read(fd, 5, None)?, b"hello");
-    vfs.write(fd, b"!", Some(5))?;
-    assert_eq!(vfs.fstat(fd)?.size, 6);
-    vfs.close(fd);
+    assert_eq!(vfs.files.read(fd, 5, None)?, b"hello");
+    vfs.files.write(fd, b"!", Some(5))?;
+    assert_eq!(vfs.files.fstat(fd)?.size, 6);
+    vfs.files.close(fd);
     assert_eq!(vfs.read_file("/tmp/source")?, b"hello!");
     Ok(())
 }
@@ -122,50 +132,56 @@ fn checks_descriptor_access_as_workerd_does() -> TestResult {
     let mut vfs = vfs(directory.path());
     vfs.write_file("/tmp/value", b"hello", false, false)?;
 
-    let read_only = vfs.open("/tmp/value", OpenOptions::default())?;
-    vfs.ftruncate(read_only, 1)?;
-    assert_eq!(vfs.write(read_only, b"i", None)?, 1);
+    let read_only = vfs.open("/tmp/value", READ)?;
+    vfs.files.ftruncate(read_only, 1)?;
+    assert_eq!(vfs.files.write(read_only, b"i", None)?, 1);
     assert_eq!(vfs.read_file("/tmp/value")?, b"i");
-    vfs.close(read_only);
+    vfs.files.close(read_only);
 
     let write_only = vfs.open(
         "/tmp/value",
         OpenOptions {
             read: false,
             write: true,
-            ..OpenOptions::default()
+            ..READ
         },
     )?;
     assert_eq!(
-        vfs.read(write_only, 1, None)
+        vfs.files
+            .read(write_only, 1, None)
             .err()
             .map(|error| error.kind()),
         Some(ErrorKind::InvalidDescriptor)
     );
     assert_eq!(
-        vfs.whole_read_size(write_only)
+        vfs.files
+            .whole_read_size(write_only)
             .err()
             .map(|error| error.kind()),
         Some(ErrorKind::InvalidDescriptor)
     );
-    vfs.close(write_only);
+    vfs.files.close(write_only);
 
-    let directory = vfs.open("/tmp", OpenOptions::default())?;
-    assert_eq!(vfs.fstat(directory)?.kind, NodeType::Directory);
+    let directory = vfs.open("/tmp", READ)?;
+    assert_eq!(vfs.files.fstat(directory)?.kind, NodeType::Directory);
     assert_eq!(
-        vfs.read(directory, 1, None).err().map(|error| error.kind()),
+        vfs.files
+            .read(directory, 1, None)
+            .err()
+            .map(|error| error.kind()),
         Some(ErrorKind::IsDirectory)
     );
     assert_eq!(
-        vfs.whole_read_size(directory)
+        vfs.files
+            .whole_read_size(directory)
             .err()
             .map(|error| error.kind()),
         Some(ErrorKind::InvalidDescriptor)
     );
-    vfs.close(directory);
+    vfs.files.close(directory);
     let writing_directory = OpenOptions {
         write: true,
-        ..OpenOptions::default()
+        ..READ
     };
     assert_eq!(
         vfs.open("/tmp", writing_directory)
@@ -247,18 +263,19 @@ fn supports_access_copy_links_temp_and_vectors() -> TestResult {
             read: true,
             write: true,
             create: true,
-            ..OpenOptions::default()
+            ..READ
         },
     )?;
     assert_eq!(
-        vfs.writev(descriptor, &[b"ab".to_vec(), b"cd".to_vec()], Some(0))?,
+        vfs.files
+            .writev(descriptor, &[b"ab".to_vec(), b"cd".to_vec()], Some(0))?,
         4
     );
     assert_eq!(
-        vfs.readv(descriptor, &[2, 2], Some(0))?,
+        vfs.files.readv(descriptor, &[2, 2], Some(0))?,
         vec![b"ab".to_vec(), b"cd".to_vec()]
     );
-    vfs.close(descriptor);
+    vfs.files.close(descriptor);
     Ok(())
 }
 
@@ -317,7 +334,7 @@ fn creates_parents_as_workerd_does() -> TestResult {
     let creating = OpenOptions {
         write: true,
         create: true,
-        ..OpenOptions::default()
+        ..READ
     };
     assert_eq!(
         vfs.open("/tmp/dangling", creating)

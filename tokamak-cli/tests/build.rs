@@ -1465,8 +1465,18 @@ fn links_only_the_runtime_parts_the_windows_app_declares() -> TestResult {
         ))
     };
     // SQLite writes this header into every database.
-    let storage = || linked(tokamak::STORAGE_ENTRY_POINT, "SQLite format 3");
-    let development = || linked(tokamak::DEVELOPMENT_ENTRY_POINT, tokamak::DEV_SOCKET_HEADER);
+    let storage = || {
+        linked(
+            tokamak::entry_points::STORAGE_ENTRY_POINT,
+            "SQLite format 3",
+        )
+    };
+    let development = || {
+        linked(
+            tokamak::entry_points::DEVELOPMENT_ENTRY_POINT,
+            tokamak::native_protocol::DEV_SOCKET_HEADER,
+        )
+    };
 
     build()?;
     assert_eq!(storage()?, (false, false));
@@ -1758,7 +1768,7 @@ fn dev_links_the_development_part() -> TestResult {
         .failure()
         .stderr(contains(format!(
             "exporting [{}]",
-            tokamak::DEVELOPMENT_ENTRY_POINT
+            tokamak::entry_points::DEVELOPMENT_ENTRY_POINT
         )));
     Ok(())
 }

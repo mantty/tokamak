@@ -1,68 +1,25 @@
 use std::env;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use tokamak_cli::{Platform, PlatformPackManifest};
+use tokamak_cli::Platform;
 
 use super::packs::PlatformPack;
-use super::tokamak_config::{TokamakConfig, app_name_problem, slug};
+use super::platform_input::{
+    App, BuildMetadata, output_path, plugin_output, prepare_platform_input, resolve_app, sources,
+    write_build_metadata,
+};
+use super::requests::{BuildRequest, BuildSummary};
 use super::vite::VitePlugin;
-use super::worker_graph::{CompiledWorker, WorkerGraph};
-use super::wrangler_config::WranglerConfig;
-use super::{lock, paths, plugins, project, settings, storage};
-
-pub(crate) struct BuildRequest {
-    pub(crate) platforms: Vec<Platform>,
-    pub(crate) project_dir: PathBuf,
-    pub(crate) build_dir: Option<PathBuf>,
-    pub(crate) platform_pack_dir: Option<PathBuf>,
-    pub(crate) top: settings::TopOptions,
-    pub(crate) namespaced_options: settings::NamespacedOptions,
-    /// The project's plugins.
-    pub(crate) plugins: Vec<plugins::Plugin>,
-    /// `--build`; `TOKAMAK_BUILD` applies without it.
-    pub(crate) build_command: Option<String>,
-    pub(crate) skip_project_build: bool,
-    /// `--update-lock`: resolve plugins' native dependencies afresh.
-    pub(crate) update_lock: bool,
-}
-
-pub(crate) struct BuildSummary {
-    pub(crate) platform: Platform,
-    pub(crate) bundle_dir: PathBuf,
-}
-
-pub(crate) struct DevelopmentRequest<'a> {
-    pub(crate) platform: Platform,
-    /// The canonical project directory.
-    pub(crate) project: &'a Path,
-    pub(crate) pack: &'a PlatformPack,
-    pub(crate) tokamak: &'a TokamakConfig,
-    pub(crate) worker_name: &'a str,
-    pub(crate) endpoint: &'a str,
-    pub(crate) session_token: &'a str,
-    pub(crate) device_id: &'a str,
-    pub(crate) top: &'a settings::TopOptions,
-    pub(crate) namespaced_options: &'a settings::NamespacedOptions,
-    pub(crate) plugins: &'a [plugins::Plugin],
-}
-
-pub(crate) struct DevelopmentSummary {
-    pub(crate) platform: Platform,
-    pub(crate) bundle_dir: PathBuf,
-    pub(crate) app_slug: String,
-    pub(crate) identifier: String,
-}
+use super::worker_graph::{CompiledWorker, exported_symbols, load_graph};
+use super::{lock, plugins, settings};
 
 struct BuildContext<'a> {
     /// The canonical project directory.
     project: &'a Path,
     build_dir: &'a Path,
     workers: &'a [CompiledWorker<'a>],
-    /// The app's `bindings` option.
-    binding_settings: &'a storage::BindingSettings,
     plugins: &'a [plugins::Plugin],
     version: &'a str,
     update_lock: bool,
@@ -78,63 +35,26 @@ struct PlatformBuild {
     app: App,
 }
 
-/// The app on one platform: its display name, the name's slug, and its
-/// application identifier.
-struct App {
-    name: String,
-    slug: String,
-    identifier: String,
-}
-
-struct BuildMetadata<'a> {
-    app: &'a App,
-    manifest: &'a PlatformPackManifest,
-    version: Option<&'a str>,
-    development: Option<(&'a str, &'a str)>,
-    device_id: Option<&'a str>,
-    /// The entry points of the optional runtime parts the app links, which
-    /// its executable exports.
-    exported_symbols: &'a [&'a str],
-}
-
 pub(crate) fn run(request: &BuildRequest) -> Result<Vec<BuildSummary>> {
     validate_request(request)?;
-    let project = fs::canonicalize(&request.project_dir)?;
-    let build_dir = project.join(request.build_dir.as_deref().unwrap_or(Path::new("build")));
-    fs::create_dir_all(&build_dir)?;
-    let build_dir = fs::canonicalize(build_dir)?;
-    let packs = request
-        .platforms
-        .iter()
-        .map(|platform| PlatformPack::load(*platform, request.platform_pack_dir.as_deref()))
-        .collect::<Result<Vec<_>>>()?;
+    let (project, build_dir) = directories(request)?;
+    let packs = load_packs(request)?;
     let current_dir = env::current_dir()?;
     let plugin = VitePlugin::new(&build_dir, &build_dir.join(".tokamak").join("vite"));
-    let plugins = &request.plugins;
+    let options = &request.project;
+    let plugins = &options.plugins;
     for (platform, pack) in request.platforms.iter().zip(&packs) {
-        check_settings(
-            &request.top,
-            &request.namespaced_options,
+        settings::check(
+            &options.top,
+            &options.namespaced_options,
             *platform,
             &pack.manifest,
             plugins,
         )?;
     }
-    if !request.skip_project_build {
-        let command = match request.build_command.clone() {
-            Some(command) => Some(command),
-            None => settings::process_environment("TOKAMAK_BUILD")?,
-        };
-        plugin.clear()?;
-        project::build(&project, command.as_deref(), plugin.environment())?;
-    }
+    build_project(request, &plugin, &project)?;
     let tokamak = plugin.config("the build")?.parse()?;
-    let sources = settings::Sources::new(
-        &request.top,
-        &request.namespaced_options,
-        Some(&tokamak),
-        &current_dir,
-    );
+    let sources = sources(options, &tokamak, &current_dir);
     let version = required_version(&sources)?;
     let graph = load_graph(&project, &tokamak.bindings)?;
     let builds = request
@@ -153,21 +73,19 @@ pub(crate) fn run(request: &BuildRequest) -> Result<Vec<BuildSummary>> {
             plugins::check(plugins, &pack.manifest, &generated)?;
             Ok(PlatformBuild {
                 platform: *platform,
-                app: resolve_app(&settings, &graph.main.name, *platform)?,
+                app: resolve_app(&settings, graph.name(), *platform)?,
                 settings,
                 generated,
                 pack,
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let workers = graph.compile(&build_dir.join(".tokamak").join("worker"), || {
-        plugin.handlers("the build")
-    })?;
+    let cache = build_dir.join(".tokamak").join("worker");
+    let workers = graph.compile(&cache, &tokamak.bindings, || plugin.handlers("the build"))?;
     let context = BuildContext {
         project: &project,
         build_dir: &build_dir,
         workers: &workers,
-        binding_settings: &tokamak.bindings,
         plugins,
         version: &version,
         update_lock: request.update_lock,
@@ -179,163 +97,69 @@ pub(crate) fn run(request: &BuildRequest) -> Result<Vec<BuildSummary>> {
         .collect()
 }
 
-/// Check the options and environment variables for `platform` and `plugins`
-/// before the project's command runs; the `tokamak()` options are read after
-/// it.
-pub(crate) fn check_settings(
-    top: &settings::TopOptions,
-    namespaced_options: &settings::NamespacedOptions,
-    platform: Platform,
-    manifest: &PlatformPackManifest,
-    plugins: &[plugins::Plugin],
-) -> Result<()> {
-    let current_dir = env::current_dir()?;
-    let sources = settings::Sources::new(top, namespaced_options, None, &current_dir);
-    settings::resolve(&sources, platform, manifest)?;
-    settings::resolve_plugins(&sources, platform, plugins)?;
-    Ok(())
+/// The canonical project directory and build directory of `request`, which
+/// creates the build directory.
+fn directories(request: &BuildRequest) -> Result<(PathBuf, PathBuf)> {
+    let project = fs::canonicalize(&request.project.project_dir)?;
+    let build_dir = project.join(request.build_dir.as_deref().unwrap_or(Path::new("build")));
+    fs::create_dir_all(&build_dir)?;
+    Ok((project, fs::canonicalize(build_dir)?))
 }
 
-/// The Worker graph `project`'s build recorded, after warning about the
-/// bindings the packaged app lacks and checking that `binding_settings` suit
-/// its storage bindings.
-fn load_graph(project: &Path, binding_settings: &storage::BindingSettings) -> Result<WorkerGraph> {
-    let graph = WorkerGraph::load(project)?;
-    for (_, config) in graph.workers() {
-        warn_unsupported_bindings(config);
+/// The platform pack of each platform `request` builds.
+fn load_packs(request: &BuildRequest) -> Result<Vec<PlatformPack>> {
+    let directory = request.project.platform_pack_dir.as_deref();
+    let packs = request
+        .platforms
+        .iter()
+        .map(|platform| PlatformPack::load(*platform, directory));
+    packs.collect()
+}
+
+/// Builds `project` with `request`'s command, or else `TOKAMAK_BUILD`'s,
+/// unless the request skips the build.
+fn build_project(request: &BuildRequest, plugin: &VitePlugin, project: &Path) -> Result<()> {
+    if request.skip_project_build {
+        return Ok(());
     }
-    storage::check(graph.workers().map(|(_, config)| config), binding_settings)?;
-    Ok(graph)
-}
-
-pub(crate) fn run_development(request: &DevelopmentRequest<'_>) -> Result<DevelopmentSummary> {
-    let current_dir = env::current_dir()?;
-    let sources = settings::Sources::new(
-        request.top,
-        request.namespaced_options,
-        Some(request.tokamak),
-        &current_dir,
-    );
-    let manifest = &request.pack.manifest;
-    let platform_settings = settings::resolve(&sources, request.platform, manifest)?;
-    let plugins = request.plugins;
-    let plugin_settings = settings::resolve_plugins(&sources, request.platform, plugins)?;
-    let build_dir = request.project.join("build");
-    let generated = plugins::generate(
-        plugins,
-        request.platform,
-        &plugin_settings,
-        &plugin_output(&build_dir, request.platform),
-    )?;
-    let app = resolve_app(&platform_settings, request.worker_name, request.platform)?;
-    let version = settings::version(&sources)?;
-    let input = prepare_platform_input(&build_dir, request.platform)?;
-    plugins::stage(plugins, manifest, &generated, &input.join("plugins"))
-        .context("stage native plugin inputs")?;
-    fs::write(input.join("app/.tokamak-development"), b"")?;
-    write_build_metadata(
-        &input,
-        request.project,
-        &BuildMetadata {
-            app: &app,
-            manifest,
-            version: version.as_deref(),
-            development: Some((request.endpoint, request.session_token)),
-            device_id: Some(request.device_id),
-            exported_symbols: &[tokamak::DEVELOPMENT_ENTRY_POINT],
-        },
-    )
-    .context("write development metadata")?;
-
-    let bundle_dir = output_path(&build_dir, request.platform, &app.slug);
-    lock::stage(request.project, request.platform.family(), &input, false)?;
-    request
-        .pack
-        .build(&input, &bundle_dir, &platform_settings.pack_environment)
-        .with_context(|| {
-            format!(
-                "build {} development shell using platform-pack entrypoint",
-                request.platform.display_name()
-            )
-        })?;
-    lock::keep(request.project, request.platform.family(), &input)?;
-    Ok(DevelopmentSummary {
-        platform: request.platform,
-        bundle_dir,
-        app_slug: app.slug,
-        identifier: app.identifier,
-    })
-}
-
-/// Where plugins' build scripts write the files they generate for `platform`.
-fn plugin_output(build_dir: &Path, platform: Platform) -> PathBuf {
-    build_dir
-        .join(".tokamak")
-        .join("plugins")
-        .join(platform.directory_name())
+    let command = match request.build_command.clone() {
+        Some(command) => Some(command),
+        None => settings::process_environment("TOKAMAK_BUILD")?,
+    };
+    plugin.build(project, command.as_deref())
 }
 
 fn validate_request(request: &BuildRequest) -> Result<()> {
     if request.platforms.is_empty() {
         bail!("at least one build platform is required");
     }
-    if !request.project_dir.is_dir() {
+    let project = &request.project;
+    if !project.project_dir.is_dir() {
         bail!(
             "project directory does not exist: {}",
-            request.project_dir.display()
+            project.project_dir.display()
         );
     }
-    if request.platform_pack_dir.is_some() && request.platforms.len() > 1 {
+    if project.platform_pack_dir.is_some() && request.platforms.len() > 1 {
         bail!("--platform-pack can only be used with a single platform");
     }
     Ok(())
 }
 
 fn build_platform(build: &PlatformBuild, context: &BuildContext<'_>) -> Result<BuildSummary> {
-    let PlatformBuild {
-        platform,
-        pack,
-        settings: platform_settings,
-        generated,
-        app,
-    } = build;
-    let platform = *platform;
-    let input = prepare_platform_input(context.build_dir, platform)?;
-
-    for worker in context.workers {
-        worker
-            .package(&input.join("app"), context.binding_settings)
-            .context("prepare the tokamak application package")?;
-    }
-    plugins::stage(
-        context.plugins,
-        &pack.manifest,
-        generated,
-        &input.join("plugins"),
-    )
-    .context("stage native plugin inputs")?;
-    write_build_metadata(
-        &input,
-        context.project,
-        &BuildMetadata {
-            app,
-            manifest: &pack.manifest,
-            version: Some(context.version),
-            development: None,
-            device_id: None,
-            exported_symbols: exported_symbols(context.workers.iter().map(|worker| worker.config)),
-        },
-    )
-    .context("write platform build metadata")?;
-
-    let output = output_path(context.build_dir, platform, &app.slug);
+    let platform = build.platform;
+    let input = stage_platform(build, context)?;
+    let output = output_path(context.build_dir, platform, &build.app.slug);
     lock::stage(
         context.project,
         platform.family(),
         &input,
         context.update_lock,
     )?;
-    pack.build(&input, &output, &platform_settings.pack_environment)
+    let environment = &build.settings.pack_environment;
+    build
+        .pack
+        .build(&input, &output, environment)
         .with_context(|| {
             format!(
                 "build {} using platform-pack entrypoint",
@@ -349,40 +173,36 @@ fn build_platform(build: &PlatformBuild, context: &BuildContext<'_>) -> Result<B
     })
 }
 
-/// The app on `platform`, named by `settings` or else by the Worker name,
-/// which must then be its own slug.
-fn resolve_app(
-    settings: &settings::PlatformSettings,
-    worker_name: &str,
-    platform: Platform,
-) -> Result<App> {
-    let (name, app_slug) = match settings.name.as_deref() {
-        Some(name) => (name.to_owned(), slug(name)),
-        None if slug(worker_name) == worker_name && app_name_problem(worker_name).is_none() => {
-            (worker_name.to_owned(), worker_name.to_owned())
-        }
-        None => bail!(
-            "{} has no name, and the Worker name {worker_name:?} is not a valid app name \
-             (lowercase letters and digits joined by single hyphens, at most 63 characters); \
-             set --name, TOKAMAK_NAME, or `name` in the tokamak() options",
-            platform.display_name()
-        ),
-    };
-    let identifier = resolve_identifier(settings.identifier.clone(), &app_slug, platform)?;
-    Ok(App {
-        name,
-        slug: app_slug,
-        identifier,
-    })
-}
-
-fn resolve_identifier(
-    identifier: Option<String>,
-    app_slug: &str,
-    platform: Platform,
-) -> Result<String> {
-    let identifier = identifier.unwrap_or_else(|| default_identifier(app_slug, platform));
-    validate_platform_identifier(platform, identifier)
+/// The input directory the pack builds `build` from, with the app's
+/// Workers, its plugins' files and the metadata.
+fn stage_platform(build: &PlatformBuild, context: &BuildContext<'_>) -> Result<PathBuf> {
+    let manifest = &build.pack.manifest;
+    let input = prepare_platform_input(context.build_dir, build.platform)?;
+    for worker in context.workers {
+        worker
+            .package(&input.join("app"))
+            .context("prepare the tokamak application package")?;
+    }
+    plugins::stage(
+        context.plugins,
+        manifest,
+        &build.generated,
+        &input.join("plugins"),
+    )
+    .context("stage native plugin inputs")?;
+    write_build_metadata(
+        &input,
+        context.project,
+        &BuildMetadata {
+            app: &build.app,
+            manifest,
+            version: Some(context.version),
+            development: None,
+            exported_symbols: exported_symbols(context.workers.iter().map(|worker| worker.config)),
+        },
+    )
+    .context("write platform build metadata")?;
+    Ok(input)
 }
 
 fn required_version(sources: &settings::Sources<'_>) -> Result<String> {
@@ -391,262 +211,4 @@ fn required_version(sources: &settings::Sources<'_>) -> Result<String> {
             "tokamak version is required for `tok build`; set --version, TOKAMAK_VERSION, or `version` in the tokamak() options"
         )
     })
-}
-
-fn default_identifier(app_slug: &str, platform: Platform) -> String {
-    if platform == Platform::Android {
-        let mut name = app_slug.replace('-', "_");
-        if name
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_digit())
-        {
-            name.insert_str(0, "app_");
-        }
-        format!("com.tokamak.{name}")
-    } else {
-        format!("com.tokamak.{app_slug}")
-    }
-}
-
-fn validate_platform_identifier(platform: Platform, identifier: String) -> Result<String> {
-    let valid = match platform {
-        Platform::Android => {
-            let parts = identifier.split('.').collect::<Vec<_>>();
-            parts.len() >= 2
-                && parts.iter().all(|part| {
-                    part.chars()
-                        .next()
-                        .is_some_and(|character| character.is_ascii_alphabetic())
-                        && part
-                            .chars()
-                            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-                })
-        }
-        Platform::Ios | Platform::IosSimulator | Platform::Macos => {
-            !identifier.starts_with('.')
-                && !identifier.ends_with('.')
-                && !identifier.contains("..")
-                && identifier
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || ".-".contains(character))
-        }
-        Platform::Windows => {
-            !identifier.is_empty()
-                && identifier
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || ".-_".contains(character))
-        }
-    };
-    if valid {
-        Ok(identifier)
-    } else {
-        bail!(
-            "invalid {} identifier `{identifier}`",
-            platform.display_name()
-        )
-    }
-}
-
-fn prepare_platform_input(build_dir: &Path, platform: Platform) -> Result<PathBuf> {
-    let staging = build_dir.join(".tokamak").join(platform.directory_name());
-    let input = staging.join("input");
-    paths::reset_path(&input)
-        .with_context(|| format!("reset build input directory: {}", input.display()))?;
-    fs::create_dir_all(input.join("metadata")).with_context(|| {
-        format!(
-            "create build input directory: {}",
-            input.join("metadata").display()
-        )
-    })?;
-    fs::create_dir_all(input.join("app"))?;
-    Ok(input)
-}
-
-fn output_path(build_dir: &Path, platform: Platform, app_slug: &str) -> PathBuf {
-    build_dir
-        .join(platform.directory_name())
-        .join(platform.output_name(app_slug))
-}
-
-fn write_build_metadata(input: &Path, project: &Path, metadata: &BuildMetadata<'_>) -> Result<()> {
-    let app = metadata.app;
-    let metadata_dir = input.join("metadata");
-    let values = [
-        ("app-name", app.name.clone()),
-        ("app-slug", app.slug.clone()),
-        ("identifier", app.identifier.clone()),
-        ("host", format!("{}.tokamak.local", app.slug)),
-        (
-            "platform",
-            metadata.manifest.target.platform().namespace().to_owned(),
-        ),
-        ("target", metadata.manifest.target.to_string()),
-        ("project-dir", project.display().to_string()),
-        (
-            "exported-symbols",
-            metadata
-                .exported_symbols
-                .iter()
-                .flat_map(|symbol| [*symbol, "\n"])
-                .collect(),
-        ),
-    ];
-    for (name, value) in values {
-        fs::write(metadata_dir.join(name), value)?;
-    }
-    let optional_values = [
-        ("version", metadata.version),
-        (
-            "dev-endpoint",
-            metadata.development.map(|(endpoint, _)| endpoint),
-        ),
-        (
-            "dev-session-token",
-            metadata.development.map(|(_, session_token)| session_token),
-        ),
-        ("device-id", metadata.device_id),
-    ];
-    for (name, value) in optional_values
-        .into_iter()
-        .filter_map(|(name, value)| value.map(|value| (name, value)))
-    {
-        fs::write(metadata_dir.join(name), value)?;
-    }
-    Ok(())
-}
-
-/// The entry points of the optional runtime parts an app with `wrangler`'s
-/// bindings links.
-fn exported_symbols<'a>(
-    workers: impl IntoIterator<Item = &'a WranglerConfig>,
-) -> &'static [&'static str] {
-    if workers.into_iter().any(|config| !config.storage.is_empty()) {
-        &[tokamak::STORAGE_ENTRY_POINT]
-    } else {
-        &[]
-    }
-}
-
-fn warn_unsupported_bindings(wrangler: &WranglerConfig) {
-    if wrangler.bindings.is_empty() {
-        return;
-    }
-    let mut warning = String::from(
-        "\nWARNING: this app declares bindings that the packaged app does not provide.\n\n\
-         The build will continue. Avoid these bindings when running on tokamak,\n\
-         or guard their use with the appropriate platform or feature flag.\n\n\
-         Unsupported bindings:\n\n",
-    );
-    for binding in &wrangler.bindings {
-        let _ = writeln!(
-            &mut warning,
-            "  - {} ({}): the packaged app does not provide {}",
-            binding.name, binding.kind, binding.feature
-        );
-    }
-    eprintln!("{warning}");
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::fs;
-
-    use super::{exported_symbols, resolve_app, resolve_identifier};
-    use crate::settings::PlatformSettings;
-    use crate::wrangler_config;
-    use tokamak_cli::Platform;
-
-    #[test]
-    fn exports_the_storage_entry_point_while_any_storage_binding_is_declared()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("wrangler.json");
-        for (bindings, symbols) in [
-            ("", &[][..]),
-            (
-                r#", "kv_namespaces": [{ "binding": "KV", "id": "kv" }]"#,
-                &["tokamak_storage"][..],
-            ),
-            (
-                r#", "d1_databases": [{ "binding": "DB", "database_id": "db" }]"#,
-                &["tokamak_storage"][..],
-            ),
-            (
-                r#", "r2_buckets": [{ "binding": "FILES", "bucket_name": "files" }]"#,
-                &["tokamak_storage"][..],
-            ),
-        ] {
-            fs::write(
-                &path,
-                format!(r#"{{ "name": "app", "main": "worker.js"{bindings} }}"#),
-            )?;
-            assert_eq!(
-                exported_symbols([&wrangler_config::load_config(&path)?]),
-                symbols
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn resolves_names_with_the_worker_name_as_fallback() -> Result<(), Box<dyn std::error::Error>> {
-        let named = |name: Option<&str>| PlatformSettings {
-            name: name.map(str::to_owned),
-            identifier: None,
-            pack_environment: BTreeMap::new(),
-        };
-        let app = resolve_app(&named(Some("Myapp Pro")), "worker_name", Platform::Macos)?;
-        assert_eq!(
-            (
-                app.name.as_str(),
-                app.slug.as_str(),
-                app.identifier.as_str()
-            ),
-            ("Myapp Pro", "myapp-pro", "com.tokamak.myapp-pro")
-        );
-        let app = resolve_app(&named(None), "worker-name", Platform::Macos)?;
-        assert_eq!(
-            (app.name.as_str(), app.slug.as_str()),
-            ("worker-name", "worker-name")
-        );
-        for worker_name in [
-            "",
-            "worker_name",
-            "Upper",
-            "-leading",
-            "trailing-",
-            "double--hyphen",
-            &"a".repeat(64),
-        ] {
-            assert!(
-                resolve_app(&named(None), worker_name, Platform::Macos).is_err(),
-                "accepted {worker_name}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn resolves_identifiers_with_platform_defaults() {
-        for (identifier, platform, expected) in [
-            (
-                Some("com.example.ios"),
-                Platform::Ios,
-                Some("com.example.ios"),
-            ),
-            (None, Platform::Android, Some("com.tokamak.demo_app")),
-            (None, Platform::Ios, Some("com.tokamak.demo-app")),
-            (Some("com..app"), Platform::Ios, None),
-        ] {
-            assert_eq!(
-                resolve_identifier(identifier.map(str::to_owned), "demo-app", platform)
-                    .ok()
-                    .as_deref(),
-                expected,
-                "{identifier:?} on {platform:?}"
-            );
-        }
-    }
 }

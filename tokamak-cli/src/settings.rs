@@ -30,6 +30,7 @@ use tokamak_cli::{
     Platform, PlatformPackManifest, SHARED_PLATFORM_KEYS, VariableKind, is_valid_key,
 };
 
+use super::packs::PlatformPack;
 use super::plugin_settings::{
     Kind, Setting, hyphenated, option_name, option_namespaces, option_text,
 };
@@ -638,8 +639,25 @@ pub(crate) fn plugins_help(plugins: &[Plugin]) -> Option<String> {
         })
 }
 
+/// `--help` text listing the options of each of `platforms`, whose pack is in
+/// `platform_pack` or else installed.
+pub(crate) fn platforms_help(platforms: &[Platform], platform_pack: Option<&Path>) -> String {
+    platforms
+        .iter()
+        .map(|platform| {
+            let pack = PlatformPack::load(*platform, platform_pack);
+            let manifest = pack
+                .as_ref()
+                .map(|pack| &pack.manifest)
+                .map_err(|error| format!("{error:#}"));
+            platform_help(*platform, manifest)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `--help` text listing a platform's options, noting when its pack cannot be loaded.
-pub(crate) fn platform_help(
+fn platform_help(
     platform: Platform,
     manifest: std::result::Result<&PlatformPackManifest, String>,
 ) -> String {
@@ -659,10 +677,7 @@ pub(crate) fn platform_help(
         .into_iter()
         .chain(pack_options)
         .map(|(key, kind, description)| {
-            let value = match kind {
-                VariableKind::String => "<VALUE>",
-                VariableKind::Path => "<PATH>",
-            };
+            let value = value_name(kind);
             (format!("--{namespace}-{key} {value}"), description)
         })
         .collect::<Vec<_>>();
@@ -681,6 +696,31 @@ pub(crate) fn platform_help(
         );
     }
     help
+}
+
+/// How `--help` shows the value of an option of `kind`.
+fn value_name(kind: VariableKind) -> &'static str {
+    match kind {
+        VariableKind::String => "<VALUE>",
+        VariableKind::Path => "<PATH>",
+    }
+}
+
+/// Check the options and environment variables for `platform` and `plugins`
+/// before the project's command runs; the `tokamak()` options are read after
+/// it.
+pub(crate) fn check(
+    top: &TopOptions,
+    namespaced_options: &NamespacedOptions,
+    platform: Platform,
+    manifest: &PlatformPackManifest,
+    plugins: &[Plugin],
+) -> Result<()> {
+    let current_dir = env::current_dir()?;
+    let sources = Sources::new(top, namespaced_options, None, &current_dir);
+    resolve(&sources, platform, manifest)?;
+    resolve_plugins(&sources, platform, plugins)?;
+    Ok(())
 }
 
 #[cfg(test)]

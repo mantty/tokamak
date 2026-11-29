@@ -5,6 +5,13 @@ use std::io;
 use serde::{Deserialize, Serialize};
 use tokamak_macros::JsType;
 
+/// The path prefix of the routes the runtime answers itself.
+pub const NATIVE_ROUTE_PREFIX: &str = "/_tokamak/";
+
+/// The header that marks the development app's dev WebSocket, which carries
+/// its events, so `tok dev`'s relay forwards it to the tokamak Vite plugin.
+pub const DEV_SOCKET_HEADER: &str = "x-tokamak-dev-socket";
+
 /// A message's routing header.
 #[derive(Default, Deserialize, Serialize, JsType)]
 #[serde(rename = "MessageHeader")]

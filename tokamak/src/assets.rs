@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use hyper::StatusCode;
 use hyper::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 
-use crate::packaging::{self, AssetManifest, HtmlHandling, NotFoundHandling, PackageLayout};
-use crate::transport::{HttpRequest, HttpResponse};
+use crate::package::{AssetManifest, HtmlHandling, NotFoundHandling, PackageLayout};
+use crate::packaging::{self};
+use crate::requests::http::{HttpRequest, HttpResponse};
 
 /// A packaged app's static assets.
 #[derive(Debug)]
@@ -315,9 +316,8 @@ mod tests {
     use hyper::StatusCode;
 
     use super::{AssetResponse, Assets};
-    use crate::packaging::{
-        AssetManifest, HtmlHandling, NotFoundHandling, PackageLayout, write_asset_manifest,
-    };
+    use crate::package::{AssetManifest, HtmlHandling, NotFoundHandling, PackageLayout};
+    use crate::packaging::write_asset_manifest;
 
     #[test]
     fn serves_an_asset_with_its_content_type_while_its_file_exists()

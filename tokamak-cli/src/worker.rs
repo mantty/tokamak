@@ -2,10 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokamak::{
     AssetManifest, ModuleType, PackageLayout, ServiceBinding, WorkerEnvironment, WorkerManifest,
     write_worker, write_worker_environment,
@@ -14,8 +17,8 @@ use tokamak_cli::copy_dir_contents;
 use walkdir::WalkDir;
 
 use super::paths::{self, slash_path};
+use super::storage;
 use super::wrangler_config::{WranglerAssets, WranglerConfig, WranglerModuleType, glob_matches};
-use super::{cache, storage};
 
 /// What a compiled Worker was compiled from, and what it is.
 #[derive(Deserialize, Serialize)]
@@ -45,7 +48,7 @@ pub(crate) fn compile(
     let inputs = format!(
         "{}:{}",
         serde_json::to_string(&manifest)?,
-        cache::hash_paths(&files)?
+        hash_paths(&files)?
     );
     let marker = cache_dir.join("state.json");
     let compiled = cache_dir.join("compiled");
@@ -55,13 +58,13 @@ pub(crate) fn compile(
     if let Some(state) = cached
         && state.inputs == inputs
         && PackageLayout::new(&compiled).worker_manifest().is_file()
-        && state.outputs == cache::hash_tree(&compiled)?
+        && state.outputs == hash_tree(&compiled)?
     {
         return Ok(compiled);
     }
     paths::reset_path(&compiled)?;
     write_worker(&PackageLayout::new(&compiled), root, &manifest)?;
-    let outputs = cache::hash_tree(&compiled)?;
+    let outputs = hash_tree(&compiled)?;
     fs::write(
         marker,
         serde_json::to_vec(&WorkerCache { inputs, outputs })?,
@@ -172,11 +175,46 @@ fn module_type(name: &str, rule_type: WranglerModuleType) -> Result<ModuleType> 
     }
 }
 
+// Content fingerprints for reusable build outputs.
+
+fn hash_tree(root: &Path) -> Result<String> {
+    let mut files = Vec::new();
+    for entry in WalkDir::new(root).follow_links(true) {
+        let entry = entry?;
+        if entry.file_type().is_file() {
+            files.push(entry.path().to_path_buf());
+        }
+    }
+    hash_paths(&files)
+}
+
+fn hash_paths(paths: &[PathBuf]) -> Result<String> {
+    let mut paths = paths.to_vec();
+    paths.sort();
+    let mut hash = Sha256::new();
+    for path in paths {
+        let mut file = File::open(&path).with_context(|| format!("read {}", path.display()))?;
+        let name = path.as_os_str().as_encoded_bytes();
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name);
+        hash.update(file.metadata()?.len().to_le_bytes());
+        let mut buffer = [0; 16 * 1024];
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&buffer[..read]);
+        }
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::wrangler_config;
     use tokamak::{HtmlHandling, NotFoundHandling};
+
+    use super::*;
 
     /// The Worker `root/index.js` with the module rules `rules`, as JSON.
     fn worker(root: &Path, rules: &str) -> Result<WranglerConfig> {
@@ -184,7 +222,7 @@ mod tests {
             root.join("wrangler.json"),
             format!(r#"{{"name":"app","main":"index.js","rules":{rules}}}"#),
         )?;
-        wrangler_config::load_config(&root.join("wrangler.json"))
+        crate::wrangler_config::load_config(&root.join("wrangler.json"))
     }
 
     fn write(root: &Path, files: &[&str]) -> Result<()> {

@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use tokamak_macros::JsType;
 
 use super::paths;
+use super::project;
 use super::tokamak_config::{self, TokamakConfig};
 use tokamak_cli::Platform;
 
@@ -74,6 +75,13 @@ impl VitePlugin {
             output: paths::command_path(output),
             build_dir: paths::command_path(build_dir),
         }
+    }
+
+    /// Builds `project` with `command`, or else its default build, reporting
+    /// into this plugin's directory, which is emptied first.
+    pub(crate) fn build(&self, project: &Path, command: Option<&str>) -> Result<()> {
+        self.clear()?;
+        project::build(project, command, self.environment())
     }
 
     /// Remove what an earlier run reported.

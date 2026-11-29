@@ -6,7 +6,7 @@ use std::ptr;
 
 use libz_rs_sys as z;
 
-use super::node::{CodecError, Step};
+use super::codec::{CodecError, Step};
 
 // The zlib ABI struct contains a fixed number of pointers and scalar counters.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]

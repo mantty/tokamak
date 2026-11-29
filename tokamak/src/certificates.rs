@@ -10,22 +10,60 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use p256::ecdsa::SigningKey;
-use p256::pkcs8::DecodePrivateKey;
+use der::asn1::{Ia5String, OctetString, Utf8StringRef};
+use der::pem::LineEnding;
+use der::{Any, Decode, Encode};
+use p256::ecdsa::{DerSignature, SigningKey};
+use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use rustls::ServerConfig;
+use sha2::{Digest, Sha256};
+use spki::{SubjectPublicKeyInfoOwned, SubjectPublicKeyInfoRef};
 use x509_cert::Certificate;
-use x509_cert::der::DecodePem;
-
-use crate::cert_generation::{
-    Issuer, build_ca_certificate, build_client_certificate, build_server_certificate,
-    certificate_pem, generate_key, key_pem,
+use x509_cert::attr::AttributeTypeAndValue;
+use x509_cert::builder::profile::BuilderProfile;
+use x509_cert::builder::{Builder, CertificateBuilder, Error as BuildError};
+use x509_cert::certificate::TbsCertificate;
+use x509_cert::der::{self, DecodePem};
+use x509_cert::ext::Extension;
+use x509_cert::ext::pkix::name::GeneralName;
+use x509_cert::ext::pkix::{
+    BasicConstraints, ExtendedKeyUsage, KeyUsage, KeyUsages, SubjectAltName, SubjectKeyIdentifier,
 };
+use x509_cert::name::{Name, RdnSequence, RelativeDistinguishedName};
+use x509_cert::serial_number::SerialNumber;
+use x509_cert::time::{Time, Validity};
+
 use crate::cert_validation::{
     certificate_is_issued_by, certificate_is_valid_now, certificate_matches_key,
     certificate_names_host, certificate_not_before, pem_contents,
 };
-use crate::lifecycle_events::{Event, Events};
-use crate::{Error, Result, lock};
+use crate::challenge::{Challenge, Decision};
+use crate::event::Event;
+use crate::lifecycle_events::Events;
+use crate::sync::lock;
+
+/// Failures creating, storing or loading certificate material.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Operating-system IO failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// Certificate generation failed.
+    #[error(transparent)]
+    Build(#[from] x509_cert::builder::Error),
+    /// A certificate did not encode or decode.
+    #[error(transparent)]
+    Encoding(#[from] x509_cert::der::Error),
+    /// A certificate's private key did not encode or decode.
+    #[error(transparent)]
+    Key(#[from] p256::pkcs8::Error),
+    /// Certificate state is held by a thread that stopped unexpectedly.
+    #[error("certificate state is unavailable")]
+    Unavailable,
+}
+
+/// Result type for certificate operations.
+pub type Result<T> = std::result::Result<T, Error>;
 
 /// How long after its validity starts a leaf certificate is renewed.
 const LEAF_RENEWAL: Duration = Duration::from_hours(30 * 24);
@@ -279,6 +317,174 @@ fn write_temporary(path: &Path, content: &[u8], private: bool) -> std::io::Resul
     let mut file = options.open(path)?;
     file.write_all(content)?;
     file.sync_all()
+}
+
+// Certificate generation.
+
+/// The result of building or encoding certificate material.
+pub(super) type BuildResult<T> = std::result::Result<T, BuildError>;
+
+const DAY: Duration = Duration::from_hours(24);
+
+/// The serial number, validity and basic constraint of a kind of certificate.
+struct Kind {
+    serial: u64,
+    validity_days: u32,
+    ca: bool,
+}
+
+const AUTHORITY: Kind = Kind {
+    serial: 1,
+    validity_days: 3_650,
+    ca: true,
+};
+const SERVER: Kind = Kind {
+    serial: 2,
+    validity_days: 90,
+    ca: false,
+};
+const CLIENT: Kind = Kind {
+    serial: 3,
+    validity_days: 90,
+    ca: false,
+};
+
+/// A certificate's issuer: its subject name and signing key.
+pub(super) struct Issuer<'a> {
+    pub(super) name: Name,
+    pub(super) key: &'a SigningKey,
+}
+
+/// The subject and issuer of a certificate. Its extensions are added to the
+/// builder instead.
+struct Names {
+    subject: Name,
+    issuer: Name,
+}
+
+impl BuilderProfile for Names {
+    fn get_issuer(&self, _subject: &Name) -> Name {
+        self.issuer.clone()
+    }
+
+    fn get_subject(&self) -> Name {
+        self.subject.clone()
+    }
+
+    fn build_extensions(
+        &self,
+        _spk: SubjectPublicKeyInfoRef<'_>,
+        _issuer_spk: SubjectPublicKeyInfoRef<'_>,
+        _tbs: &TbsCertificate,
+    ) -> x509_cert::builder::Result<Vec<Extension>> {
+        Ok(Vec::new())
+    }
+}
+
+/// A self-signed CA certificate for `key`.
+pub(super) fn build_ca_certificate(key: &SigningKey, now: SystemTime) -> BuildResult<Certificate> {
+    let name = common_name("tokamak local ca")?;
+    let issuer = Issuer {
+        name: name.clone(),
+        key,
+    };
+    let mut builder = certificate_builder(name, &issuer, key, &AUTHORITY, now)?;
+    builder.add_extension(&KeyUsage(KeyUsages::KeyCertSign | KeyUsages::CRLSign))?;
+    builder.build::<_, DerSignature>(key)
+}
+
+/// A certificate for the gateway serving `host`, issued by `issuer`.
+pub(super) fn build_server_certificate(
+    key: &SigningKey,
+    issuer: &Issuer<'_>,
+    host: &str,
+    now: SystemTime,
+) -> BuildResult<Certificate> {
+    let subject = common_name(host)?;
+    let mut builder = certificate_builder(subject, issuer, key, &SERVER, now)?;
+    builder.add_extension(&SubjectAltName(vec![
+        GeneralName::DnsName(Ia5String::new(host)?),
+        GeneralName::DnsName(Ia5String::new("localhost")?),
+        GeneralName::IpAddress(OctetString::new([127, 0, 0, 1])?),
+    ]))?;
+    builder.add_extension(&ExtendedKeyUsage(vec![
+        const_oid::db::rfc5280::ID_KP_SERVER_AUTH,
+    ]))?;
+    builder.build::<_, DerSignature>(issuer.key)
+}
+
+/// A client-authentication certificate issued by `issuer`.
+pub(super) fn build_client_certificate(
+    key: &SigningKey,
+    issuer: &Issuer<'_>,
+    now: SystemTime,
+) -> BuildResult<Certificate> {
+    let subject = common_name("tokamak client")?;
+    let mut builder = certificate_builder(subject, issuer, key, &CLIENT, now)?;
+    builder.add_extension(&ExtendedKeyUsage(vec![
+        const_oid::db::rfc5280::ID_KP_CLIENT_AUTH,
+    ]))?;
+    builder.build::<_, DerSignature>(issuer.key)
+}
+
+/// The distinguished name holding only the common name `value`, as a
+/// `UTF8String`. A `Name` is only built by decoding one.
+fn common_name(value: &str) -> der::Result<Name> {
+    let attribute = AttributeTypeAndValue {
+        oid: const_oid::db::rfc4519::CN,
+        value: Any::encode_from(&Utf8StringRef::new(value)?)?,
+    };
+    let mut names = RdnSequence::default();
+    names.push(RelativeDistinguishedName::try_from(vec![attribute])?);
+    Name::from_der(&names.to_der()?)
+}
+
+/// A new ECDSA P-256 signing key.
+pub(super) fn generate_key() -> SigningKey {
+    use p256::elliptic_curve::Generate;
+    SigningKey::from(p256::SecretKey::generate())
+}
+
+/// `key` as PKCS#8 PEM.
+pub(super) fn key_pem(key: &SigningKey) -> p256::pkcs8::Result<String> {
+    Ok(key.to_pkcs8_pem(LineEnding::LF)?.to_string())
+}
+
+/// `certificate` in PEM.
+pub(super) fn certificate_pem(certificate: &Certificate) -> der::Result<String> {
+    use der::EncodePem;
+    certificate.to_pem(LineEnding::LF)
+}
+
+/// A builder for a certificate of `key`, with its validity, key identifier
+/// and basic constraints.
+fn certificate_builder(
+    subject: Name,
+    issuer: &Issuer<'_>,
+    key: &SigningKey,
+    kind: &Kind,
+    now: SystemTime,
+) -> BuildResult<CertificateBuilder<Names>> {
+    let validity = Validity::new(
+        Time::try_from(now - DAY)?,
+        Time::try_from(now + DAY * kind.validity_days)?,
+    );
+    let public_key = SubjectPublicKeyInfoOwned::from_key(key.verifying_key())?;
+    let names = Names {
+        subject,
+        issuer: issuer.name.clone(),
+    };
+    let mut builder =
+        CertificateBuilder::new(names, SerialNumber::from(kind.serial), validity, public_key)?;
+    // RFC 7093 method 1: the leftmost 160 bits of the SHA-256 of the key.
+    let point = key.verifying_key().to_sec1_point(false);
+    let identifier = OctetString::new(&Sha256::digest(point.as_bytes())[..20])?;
+    builder.add_extension(&SubjectKeyIdentifier(identifier))?;
+    builder.add_extension(&BasicConstraints {
+        ca: kind.ca,
+        path_len_constraint: None,
+    })?;
+    Ok(builder)
 }
 
 #[cfg(test)]
@@ -842,50 +1048,6 @@ mod bundle_tests {
 
 const RETRY_DELAY: Duration = Duration::from_hours(1);
 
-/// A TLS authentication challenge raised by a platform `WebView`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Challenge<'a> {
-    /// The platform is deciding whether to trust the gateway's certificate.
-    ServerTrust {
-        /// Host the connection was made to.
-        host: &'a str,
-    },
-    /// The gateway asked the platform for a client certificate.
-    ClientCertificate {
-        /// Host the connection was made to.
-        host: &'a str,
-        /// How many times this challenge has already failed.
-        previous_failures: usize,
-    },
-}
-
-/// How a shell answers a [`Challenge`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Decision {
-    /// Not a tokamak connection. Let the platform decide.
-    PerformDefault,
-    /// A tokamak connection that tokamak cannot authenticate. Refuse it.
-    Cancel,
-    /// Trust the certificate only where it chains to this authority, in DER.
-    TrustAuthority(Vec<u8>),
-    /// Present this client identity.
-    PresentIdentity {
-        /// Client certificate, in DER.
-        certificate: Vec<u8>,
-        /// Client private key, in PKCS#8 DER.
-        private_key: Vec<u8>,
-    },
-}
-
-/// The gateway's server certificate and key, as `rustls` presents them.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ServerIdentity {
-    /// Certificate chain, leaf first, each in DER.
-    pub(crate) certificate_chain: Vec<Vec<u8>>,
-    /// The leaf's private key, in PKCS#8 DER.
-    pub(crate) private_key: Vec<u8>,
-}
-
 /// Certificate material for the app's local mTLS gateway.
 ///
 /// Certificates are generated on first use, cached in the app's state
@@ -915,11 +1077,8 @@ impl Certificates {
         if let Some(config) = &*cached {
             return Ok(Arc::clone(config));
         }
-        let bundle = self
-            .current
-            .read()
-            .map_err(|_| Error::CertificatesUnavailable)?;
-        let identity = generated_identity(&bundle).ok_or(Error::CertificatesUnavailable)?;
+        let bundle = self.current.read().map_err(|_| Error::Unavailable)?;
+        let identity = generated_identity(&bundle).ok_or(Error::Unavailable)?;
         let config = crate::tls::server_config(&identity, &bundle.ca_cert)?;
         *cached = Some(Arc::clone(&config));
         Ok(config)
@@ -933,10 +1092,7 @@ impl Certificates {
     pub(crate) fn refresh(&self) -> Result<()> {
         let bundle = CertificateBundle::ensure(&self.state_dir, &self.host, SystemTime::now())?;
         {
-            let mut held = self
-                .current
-                .write()
-                .map_err(|_| Error::CertificatesUnavailable)?;
+            let mut held = self.current.write().map_err(|_| Error::Unavailable)?;
             *held = bundle;
         }
         // Cleared after the bundle lock is released: `server_config` takes them in the other order.
@@ -986,8 +1142,8 @@ impl Certificates {
 }
 
 /// The generated server certificate and key in `current`.
-fn generated_identity(current: &CertificateBundle) -> Option<ServerIdentity> {
-    Some(ServerIdentity {
+fn generated_identity(current: &CertificateBundle) -> Option<crate::tls::ServerIdentity> {
+    Some(crate::tls::ServerIdentity {
         certificate_chain: vec![pem_contents(&current.server_cert)?],
         private_key: pem_contents(&current.server_key)?,
     })
@@ -1069,7 +1225,8 @@ mod certificate_tests {
     use std::sync::Arc;
 
     use super::bundle_tests::{client_config, handshake};
-    use super::{CertificateBundle, Certificates, Challenge, Decision};
+    use super::{CertificateBundle, Certificates};
+    use crate::challenge::{Challenge, Decision};
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

@@ -1,7 +1,8 @@
-//! `Error` objects created from Rust.
+//! `Error` and `DOMException` objects created from Rust.
 
 use rquickjs::object::Property;
-use rquickjs::{Ctx, Exception};
+use rquickjs::{Constructor, Ctx, Exception, JsLifetime, Object};
+use tokamak_macros::host_function;
 
 /// A new `Error` whose `message`, as `new Error(message)` gives it, is not
 /// enumerable.
@@ -23,6 +24,42 @@ pub(crate) fn throw_message(ctx: &Ctx<'_>, message: &str) -> rquickjs::Error {
     match new_error(ctx, message) {
         Ok(exception) => exception.throw(),
         Err(error) => error,
+    }
+}
+
+/// The `DOMException` class native errors are created with, registered by the
+/// module that defines it. A runtime has one context, so one class.
+#[derive(JsLifetime)]
+struct DomException<'js>(Constructor<'js>);
+
+#[host_function]
+#[allow(clippy::needless_pass_by_value)] // Native function arguments are owned by rquickjs.
+pub(crate) fn register_dom_exception<'js>(
+    ctx: Ctx<'js>,
+    constructor: Constructor<'js>,
+) -> rquickjs::Result<()> {
+    ctx.store_userdata(DomException(constructor))
+        .map(drop)
+        .map_err(|_| Exception::throw_internal(&ctx, "DOMException could not be registered"))
+}
+
+/// A `DOMException` named `name`, thrown in `ctx`.
+pub(crate) fn throw_dom_exception(ctx: &Ctx<'_>, name: &str, message: &str) -> rquickjs::Error {
+    let Some(constructor) = ctx.userdata::<DomException<'_>>() else {
+        return Exception::throw_internal(ctx, &format!("{name}: {message}"));
+    };
+    match constructor.0.construct::<_, Object>((message, name)) {
+        Ok(exception) => ctx.throw(exception.into()),
+        Err(error) => error,
+    }
+}
+
+/// The value unless the engine produced an exception.
+pub(crate) fn checked(value: rquickjs::Value<'_>) -> rquickjs::Result<rquickjs::Value<'_>> {
+    if value.is_exception() {
+        Err(rquickjs::Error::Exception)
+    } else {
+        Ok(value)
     }
 }
 

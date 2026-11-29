@@ -17,7 +17,6 @@ use x509_cert::Certificate;
 use x509_cert::der::{DecodePem, Encode};
 
 use crate::cert_validation::client_certificate_is_issued_by;
-use crate::certificates::ServerIdentity;
 
 static PROVIDER: LazyLock<Arc<CryptoProvider>> =
     LazyLock::new(|| Arc::new(rustls::crypto::ring::default_provider()));
@@ -147,4 +146,13 @@ impl ClientCertVerifier for IssuedClientCerts {
 
 fn tls_error(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+/// The gateway's server certificate and key, as `rustls` presents them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ServerIdentity {
+    /// Certificate chain, leaf first, each in DER.
+    pub(crate) certificate_chain: Vec<Vec<u8>>,
+    /// The leaf's private key, in PKCS#8 DER.
+    pub(crate) private_key: Vec<u8>,
 }

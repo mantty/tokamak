@@ -4,7 +4,7 @@ use std::ptr::{self, NonNull};
 
 use brotlic_sys as b;
 
-use super::node::{CodecError, Step};
+use super::codec::{CodecError, Step};
 
 pub(crate) enum Brotli {
     Encoder(NonNull<b::BrotliEncoderState>),

@@ -1,13 +1,8 @@
-//! NIST curve operations dispatched over the three supported curves, plus the
-//! Edwards and Montgomery curve signatures and agreements.
+//! NIST curve operations dispatched over the three supported curves.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use pkcs8::{AssociatedOid, ObjectIdentifier};
-use x25519_dalek::StaticSecret;
 
-use super::keys::{KeyError, left_pad};
-
-type Result<T> = std::result::Result<T, KeyError>;
+use super::common::{KeyError, Result, left_pad};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Curve {
@@ -26,7 +21,7 @@ impl Curve {
         }
     }
 
-    pub(super) fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::P256 => "P-256",
             Self::P384 => "P-384",
@@ -114,7 +109,12 @@ pub(super) fn generate(curve: Curve) -> EcSecret {
     })
 }
 
-pub(super) fn curve_of(key: &EcPublic) -> Curve {
+/// The name of the curve `key` is on.
+pub(super) fn curve_name(key: &EcPublic) -> &'static str {
+    curve_of(key).name()
+}
+
+fn curve_of(key: &EcPublic) -> Curve {
     match key {
         EcPublic::P256(_) => Curve::P256,
         EcPublic::P384(_) => Curve::P384,
@@ -222,16 +222,4 @@ fn shared_secret<C: p256::elliptic_curve::CurveArithmetic>(
     p256::elliptic_curve::ecdh::diffie_hellman(key.to_nonzero_scalar(), peer.as_affine())
         .raw_secret_bytes()
         .to_vec()
-}
-
-pub(super) fn ed25519_sign(key: &SigningKey, message: &[u8]) -> Vec<u8> {
-    key.sign(message).to_bytes().to_vec()
-}
-
-pub(super) fn ed25519_verify(key: &VerifyingKey, message: &[u8], signature: &[u8]) -> bool {
-    Signature::from_slice(signature).is_ok_and(|signature| key.verify(message, &signature).is_ok())
-}
-
-pub(super) fn x25519_agree(key: &StaticSecret, peer: &x25519_dalek::PublicKey) -> Vec<u8> {
-    key.diffie_hellman(peer).as_bytes().to_vec()
 }

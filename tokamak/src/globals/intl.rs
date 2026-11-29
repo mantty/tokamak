@@ -1,17 +1,13 @@
 #![allow(clippy::needless_pass_by_value)]
 
-mod provider;
-mod units;
-include!("intl/plurals_data.rs");
-
-use provider::{PROVIDER, resolve};
-use tokamak_macros::host_function;
-
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
+use std::io::Read;
+use std::rc::Rc;
+use std::sync::LazyLock;
 use std::thread::LocalKey;
 
 use fixed_decimal::{
@@ -48,12 +44,13 @@ use icu::experimental::relativetime::options::Numeric as RelativeNumeric;
 use icu::experimental::relativetime::{RelativeTimeFormatter, RelativeTimeFormatterOptions};
 use icu::list::ListFormatter;
 use icu::list::options::{ListFormatterOptions, ListLength};
+use icu::locale::fallback::{LocaleFallbackConfig, LocaleFallbacker};
 use icu::locale::names::{
     DisplayNamesPreferences, LanguageIdentifierDisplayName, LanguageIdentifierDisplayNameOptions,
     RegionDisplayName, ScriptDisplayName,
 };
 use icu::locale::subtags::{Language, Region, Script};
-use icu::locale::{Locale, LocaleCanonicalizer, LocaleDirectionality, LocaleExpander};
+use icu::locale::{Locale, LocaleCanonicalizer, LocaleDirectionality, LocaleExpander, locale};
 use icu::plurals::{
     PluralCategory, PluralRuleType, PluralRules, PluralRulesOptions, PluralRulesWithRanges,
 };
@@ -62,17 +59,22 @@ use icu::segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter}
 use icu::time::ZonedDateTime;
 use icu::time::zone::models::AtTime;
 use icu::time::zone::{TimeZoneInfo, UtcOffset, ZoneNameTimestamp};
+use icu_provider::buf::{AsDeserializingBufferProvider, DeserializingBufferProvider};
 use icu_provider::{DataProvider, DataRequest, DataResponse};
+use icu_provider_adapters::fallback::LocaleFallbackProvider;
+use icu_provider_blob::BlobDataProvider;
 use jiff::Timestamp;
 use rquickjs::convert::List;
 use rquickjs::{Ctx, Exception, IntoJs};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
-use tokamak_macros::JsType;
+use serde_json::{Value, Value as JsonValue};
+use tokamak_macros::{JsType, host_function};
 use writeable::{Part, PartsWrite, Writeable};
 
 use crate::typed::Serde;
+
+include!("intl/plurals_data.rs");
 
 tokamak_macros::host_functions! {
     pub(super),
@@ -1272,8 +1274,8 @@ fn unit_parts(
         PluralRules::try_new_cardinal_unstable(&*PROVIDER, plural_locale(ctx, locale)?.into())
             .map_err(range_error(ctx))?;
     let plural = plural_category(rules.category_for(decimal));
-    let pattern = units::pattern(ctx, locale, unit, display, plural)?;
-    Ok(units::parts(&pattern, numeric_parts))
+    let pattern = unit_pattern(ctx, locale, unit, display, plural)?;
+    Ok(pattern_parts(&pattern, numeric_parts))
 }
 
 fn scientific_parts(
@@ -1504,5 +1506,208 @@ impl PartsWrite for PartsCollector {
         let result = write(self);
         self.stack.pop();
         result
+    }
+}
+
+include!("intl/units_data.rs");
+
+thread_local! {
+    static CACHE: RefCell<HashMap<usize, Rc<JsonValue>>> = RefCell::new(HashMap::new());
+}
+
+fn unit_pattern(
+    ctx: &Ctx<'_>,
+    locale: &Locale,
+    unit: &str,
+    width: &str,
+    plural: &str,
+) -> rquickjs::Result<String> {
+    let index = locale_index(locale)
+        .ok_or_else(|| Exception::throw_internal(ctx, "Missing CLDR fallback locale"))?;
+    let data = locale_data(ctx, index)?;
+    let units = &data[width];
+    if let Some(pattern) = plural_pattern(&units[unit], plural) {
+        return Ok(pattern.to_owned());
+    }
+    let Some((numerator, denominator)) = unit.split_once("-per-") else {
+        return Err(Exception::throw_range(ctx, "Invalid unit"));
+    };
+    let numerator = plural_pattern(&units[numerator], plural)
+        .ok_or_else(|| Exception::throw_range(ctx, "Invalid numerator unit"))?;
+    let denominator = &units[denominator];
+    if let Some(per) = denominator["per"].as_str() {
+        return Ok(per.replace("{0}", numerator));
+    }
+    let denominator = plural_pattern(denominator, "one")
+        .ok_or_else(|| Exception::throw_range(ctx, "Invalid denominator unit"))?;
+    let per = units["per"]["other"]
+        .as_str()
+        .ok_or_else(|| Exception::throw_internal(ctx, "Missing CLDR compound pattern"))?;
+    Ok(per
+        .replace("{0}", numerator)
+        .replace("{1}", denominator.replace("{0}", "").trim()))
+}
+
+fn plural_pattern<'a>(patterns: &'a JsonValue, plural: &str) -> Option<&'a str> {
+    patterns
+        .get(plural)
+        .or_else(|| patterns.get("other"))?
+        .as_str()
+}
+
+fn locale_index(locale: &Locale) -> Option<usize> {
+    let config = FALLBACKER.for_config(LocaleFallbackConfig::default());
+    let mut iterator = config.fallback_for(locale.clone().into());
+    loop {
+        if iterator.get().is_unknown() {
+            return LOCALES
+                .binary_search_by_key(&"en", |&(name, _, _)| name)
+                .ok();
+        }
+        let name = iterator.get().to_string();
+        if let Ok(index) = LOCALES.binary_search_by_key(&name.as_str(), |&(name, _, _)| name) {
+            return Some(index);
+        }
+        iterator.step();
+    }
+}
+
+fn locale_data(ctx: &Ctx<'_>, index: usize) -> rquickjs::Result<Rc<JsonValue>> {
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(data) = cache.get(&index) {
+            return Ok(Rc::clone(data));
+        }
+        let bytes = locale_bytes(index)
+            .map_err(|error| Exception::throw_internal(ctx, &error.to_string()))?;
+        let data = Rc::new(
+            serde_json::from_slice(&bytes)
+                .map_err(|error| Exception::throw_internal(ctx, &error.to_string()))?,
+        );
+        if cache.len() == 8 {
+            cache.clear();
+        }
+        cache.insert(index, Rc::clone(&data));
+        Ok(data)
+    })
+}
+
+/// The unit pattern JSON of locale `index`, decompressing the data only as
+/// far as its end.
+fn locale_bytes(index: usize) -> std::io::Result<Vec<u8>> {
+    let (_, offset, length) = LOCALES[index];
+    let mut decoder = zstd::stream::read::Decoder::with_buffer(DATA_ZST)?;
+    std::io::copy(
+        &mut (&mut decoder).take(offset as u64),
+        &mut std::io::sink(),
+    )?;
+    let mut bytes = vec![0; length];
+    decoder.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn pattern_parts(pattern: &str, number: Vec<(String, String)>) -> Vec<(String, String)> {
+    let Some((before, after)) = pattern.split_once("{0}") else {
+        return vec![("unit".to_owned(), pattern.to_owned())];
+    };
+    let mut parts = Vec::new();
+    let prefix = before.trim_end();
+    append(&mut parts, "unit", prefix);
+    append(&mut parts, "literal", &before[prefix.len()..]);
+    parts.extend(number);
+    let suffix = after.trim_start();
+    append(&mut parts, "literal", &after[..after.len() - suffix.len()]);
+    append(&mut parts, "unit", suffix);
+    parts
+}
+
+fn append(parts: &mut Vec<(String, String)>, kind: &str, text: &str) {
+    if !text.is_empty() {
+        parts.push((kind.to_owned(), text.to_owned()));
+    }
+}
+
+#[test]
+fn generated_locale_patterns_are_complete() -> Result<(), Box<dyn std::error::Error>> {
+    assert!(LOCALES.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert!(LOCALES.iter().any(|entry| entry.0 == "en"));
+    let data = zstd::decode_all(DATA_ZST)?;
+    let mut checked = std::collections::HashSet::new();
+    for &(_, offset, length) in LOCALES {
+        if !checked.insert(offset) {
+            continue;
+        }
+        let bytes = data
+            .get(offset..offset + length)
+            .ok_or("invalid CLDR data range")?;
+        let value: JsonValue = serde_json::from_slice(bytes)?;
+        for width in ["long", "short", "narrow"] {
+            assert!(value[width]["per"]["other"].as_str().is_some());
+            assert!(value[width]["meter"]["other"].as_str().is_some());
+        }
+    }
+    Ok(())
+}
+
+// Trimmed ICU4X data provider.
+//
+// Bundling all ~800 CLDR locales costs ~12 MB. Cloudflare Workers (workerd/V8)
+// ships display data for only a curated set and falls unsupported locales back
+// to the runtime default (`en-US`). `icu_data.postcard` holds the same set
+// workerd localizes, and [`resolve`] sends anything outside it to `en-US`.
+//
+// The `expect`s below load data embedded at compile time; a failure means the
+// bundled blob is corrupt, which the `Intl` differential tests catch.
+//
+// To regenerate `icu_data.postcard` (e.g. after bumping `icu`): build the
+// runtime library, then run `icu4x-datagen` (installed with `--features unstable`)
+// with `--markers-for-bin` pointing at it to list the markers it references,
+// remove the four listed in `scripts/icu-excluded-markers.txt`, and run again
+// with that list as `--markers`, `--deduplication maximal`, `--format blob` and
+// `--locales` set to the tags in `scripts/icu-locales.txt` — the locales
+// workerd localizes datetime names for, plus every `en-*` variant — then
+// `zstd -19` the output to `icu_data.postcard.zst`. Keep `SUPPORTED` below in
+// sync with those tags' base languages.
+
+// The blob is stored zstd-compressed (~1.4 MB vs ~7 MB) and is inflated once
+// into a process-wide provider on first `Intl` use.
+static ICU_DATA_ZST: &[u8] = include_bytes!("intl/icu_data.postcard.zst");
+
+#[allow(clippy::expect_used)] // The blob is embedded at compile time.
+static BLOB: LazyLock<BlobDataProvider> = LazyLock::new(|| {
+    let blob = zstd::decode_all(ICU_DATA_ZST).expect("valid zstd ICU data");
+    BlobDataProvider::try_new_from_blob(blob.into_boxed_slice()).expect("valid ICU data blob")
+});
+
+/// Locale fallbacker built from the bundled data, shared by the formatter
+/// provider and the units lookup.
+#[allow(clippy::expect_used)] // The blob is embedded at compile time.
+static FALLBACKER: LazyLock<LocaleFallbacker> = LazyLock::new(|| {
+    LocaleFallbacker::try_new_unstable(&BLOB.as_deserializing()).expect("locale fallback data")
+});
+
+/// Data provider used by every `Intl` formatter: the trimmed blob with locale
+/// fallback (so `de-AT` resolves to `de`, etc.).
+static PROVIDER: LazyLock<
+    LocaleFallbackProvider<DeserializingBufferProvider<'static, BlobDataProvider>>,
+> = LazyLock::new(|| LocaleFallbackProvider::new(BLOB.as_deserializing(), FALLBACKER.clone()));
+
+/// Base language subtags for which the bundled data has real CLDR data. Anything
+/// else is not localized by workerd either, so it falls back to `en-US`.
+static SUPPORTED: &[&str] = &[
+    "af", "ak", "am", "ar", "az", "bg", "bn", "bs", "ca", "ckb", "cs", "da", "de", "ee", "el",
+    "en", "es", "et", "fa", "fi", "fil", "fr", "gu", "ha", "he", "hi", "hr", "hu", "id", "it",
+    "ja", "kk", "kn", "ko", "kok", "lt", "lv", "ml", "mo", "mr", "ms", "nb", "ne", "nl", "no",
+    "oc", "om", "pa", "pl", "ps", "pt", "ro", "ru", "sd", "sh", "sk", "sl", "so", "sq", "sr", "st",
+    "sv", "sw", "ta", "te", "th", "ti", "tl", "tr", "uk", "ur", "uz", "vi", "yo", "zh",
+];
+
+/// Returns the locale unchanged when its language has bundled data, otherwise
+/// `en-US` — matching workerd's fallback for locales it does not localize.
+fn resolve(locale: Locale) -> Locale {
+    if SUPPORTED.contains(&locale.id.language.as_str()) {
+        locale
+    } else {
+        locale!("en-US")
     }
 }

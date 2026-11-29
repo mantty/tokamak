@@ -401,7 +401,7 @@ impl<C: BlockCipherEncrypt<BlockSize = U16> + KeyInit> Stream for Gcm<C> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::hex;
+    use super::super::common::testutil::hex;
     use super::*;
 
     struct Case<'a> {

@@ -16,11 +16,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::gateway::HandlerError;
-use crate::lock;
 use crate::native_protocol::{self, Header};
-use crate::plugin_calls::{Body, Overflow, PluginCalls, PluginReply, Subscription, error};
-use crate::transport::{parse_websocket_frame, write_frame};
+use crate::plugin_calls::{Body, Overflow, PluginCalls, Subscription};
+use crate::plugin_handler::{PluginReply, error};
+use crate::requests::HandlerError;
+use crate::sync::lock;
+use crate::websocket_frames::{parse_websocket_frame, write_frame};
 
 /// The development app's end of the dev WebSocket, while it is open.
 pub(crate) struct DevSocket {
@@ -343,7 +344,7 @@ mod tests {
 
     use super::{DevSocket, relay};
     use crate::plugin_calls::PluginCalls;
-    use crate::transport::encode_websocket_frame;
+    use crate::websocket_frames::encode_websocket_frame;
 
     #[tokio::test]
     async fn passes_on_only_binary_messages() -> std::io::Result<()> {

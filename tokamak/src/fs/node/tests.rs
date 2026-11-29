@@ -1,25 +1,23 @@
-use super::{MODULE_NAME, PROMISES_MODULE_NAME, install};
-use crate::fs::vfs::{Bundle, VirtualFileSystem};
+use super::context::install_files;
+use super::exports::{MODULE_NAME, PROMISES_MODULE_NAME};
 use rquickjs::{Context, Ctx, Module, Object, Promise, Runtime};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 fn node_fs_runtime(root: &Path) -> rquickjs::Result<Runtime> {
     let runtime = Runtime::new()?;
-    crate::dispatcher::configure_worker_loader(
+    crate::dispatcher::testutil::configure_worker_loader(
         &runtime,
-        &crate::quickjs::WorkerBundle::new(
-            crate::packaging::WorkerManifest::es_modules("entry.js", &[]),
-            crate::packaging::PackageLayout::new(root),
+        &crate::worker_bundle::WorkerBundle::new(
+            crate::package::WorkerManifest::es_modules("entry.js", &[]),
+            crate::package::PackageLayout::new(root),
         ),
     );
     Ok(runtime)
 }
 
 fn install_node_fs(ctx: &Ctx<'_>, root: &Path) -> rquickjs::Result<()> {
-    let vfs = Arc::new(Mutex::new(VirtualFileSystem::new(Bundle::new(root))));
-    install(ctx, &vfs)?;
-    crate::compat::initialize(ctx)?;
+    install_files(ctx, root)?;
+    crate::dispatcher::testutil::initialize(ctx)?;
     Ok(())
 }
 

@@ -438,7 +438,7 @@ pub fn getter(name: &str, returns: &str) -> String {
 
 /// One declared module: its exported functions and the types they use.
 #[cfg(all(test, feature = "native"))]
-struct Module {
+pub(crate) struct Module {
     name: &'static str,
     functions: Vec<(&'static str, Signature)>,
     types: Types,
@@ -446,7 +446,7 @@ struct Module {
 
 #[cfg(all(test, feature = "native"))]
 impl Module {
-    fn new(
+    pub(crate) fn new(
         name: &'static str,
         declarations: fn(&mut Types) -> Vec<(&'static str, Signature)>,
     ) -> Self {
@@ -460,7 +460,7 @@ impl Module {
         }
     }
 
-    fn declaration(&self) -> String {
+    pub(crate) fn declaration(&self) -> String {
         let mut members = Vec::new();
         if self.types.branded {
             members.push("const classBrand: unique symbol;".to_owned());
@@ -479,49 +479,5 @@ impl Module {
         );
         let body = members.join("\n\n").replace('\n', "\n  ");
         format!("declare module {:?} {{\n  {body}\n}}\n", self.name)
-    }
-}
-
-/// The contents of `src/host.generated.d.ts`.
-#[cfg(all(test, feature = "native"))]
-fn declarations() -> String {
-    let modules = [
-        Module::new("tokamak:host", |types| {
-            // `builtins/runtime.ts` exports the bootstrap that Rust reads.
-            crate::dispatcher::Bootstrap::typescript(types);
-            crate::fs::node::declare_types(types);
-            crate::globals::native::declarations(types)
-        }),
-        Module::new("tokamak:storage", crate::storage::declarations),
-    ];
-    let mut file = String::from(concat!(
-        "// Generated from tokamak's Rust code; do not edit. Regenerate with\n",
-        "// TOKAMAK_GENERATE=1 cargo test -p tokamak --features native generated_declarations\n",
-    ));
-    for module in modules {
-        file.push('\n');
-        file.push_str(&module.declaration().replace("\n  \n", "\n\n"));
-    }
-    file
-}
-
-#[cfg(all(test, feature = "native"))]
-mod tests {
-    use std::path::Path;
-
-    #[test]
-    fn generated_declarations_are_current() -> std::io::Result<()> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host.generated.d.ts");
-        let generated = super::declarations();
-        if std::env::var_os("TOKAMAK_GENERATE").is_some() {
-            std::fs::write(&path, &generated)?;
-        }
-        let committed = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            committed.replace("\r\n", "\n") == generated,
-            "src/host.generated.d.ts is out of date; regenerate it with \
-             TOKAMAK_GENERATE=1 cargo test -p tokamak --features native generated_declarations"
-        );
-        Ok(())
     }
 }

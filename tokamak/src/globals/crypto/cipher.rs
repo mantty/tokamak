@@ -3,7 +3,7 @@ use rquickjs::{ArrayBuffer, Class, Ctx, Exception, JsLifetime, TypedArray};
 use tokamak_macros::host_function;
 
 use super::aes::{self, Mode, Stream};
-use super::bytes;
+use super::common::bytes;
 
 #[derive(Trace, JsLifetime)]
 #[rquickjs::class]

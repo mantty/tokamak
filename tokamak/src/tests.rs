@@ -1,21 +1,25 @@
 use crate::certificates::Certificates;
-use crate::dispatcher::{
-    Dispatcher, WorkerLoader, WorkerResolver, configure_worker_loader, execute_request, load_worker,
+use crate::dispatcher::Dispatcher;
+use crate::dispatcher::testutil::{
+    TestWorker, WorkerLoader, WorkerResolver, configure_worker_loader, dispatcher, execute_request,
+    initialize, load_worker, worker as packaged,
 };
-use crate::fs::VirtualFileSystem;
-use crate::gateway::{
-    Handler, Job, JobResponse, WebSocketInbound, WebSocketOutbound, websocket_channels,
-};
-use crate::packaging::{PackageLayout, WorkerManifest, write_worker};
-use crate::quickjs::{Error, RuntimeConfig, WorkerBundle};
-use crate::transport::{HttpBody, HttpRequest, queue_websocket_message};
+use crate::package::{PackageLayout, WorkerManifest};
+use crate::packaging::write_worker;
+use crate::quickjs::Error;
+use crate::requests::http::{HttpBody, HttpRequest};
+use crate::requests::websocket::{WebSocketInbound, WebSocketOutbound, websocket_channels};
+use crate::requests::{Handler, Job, JobResponse};
+use crate::startup::RuntimeApis;
+use crate::websocket_frames::queue_websocket_message;
+use crate::worker_bundle::{RuntimeConfig, WorkerBundle};
 use flume::{Receiver, Sender};
 use hyper::header::HeaderMap;
 use rquickjs::{Context, Function, Module, Object, Runtime as JsRuntime, TypedArray};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -103,7 +107,7 @@ fn handle_job(
 /// The body of `dispatcher`'s buffered response to `method /page`.
 fn respond(
     tokio: &tokio::runtime::Runtime,
-    dispatcher: &Arc<Dispatcher>,
+    dispatcher: &Arc<Dispatcher<TestWorker>>,
     method: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (response, responses) = flume::bounded(1);
@@ -129,8 +133,8 @@ fn keeps_cache_entries_for_the_life_of_their_runtime() -> Result<(), Box<dyn std
     let directory = tempfile::tempdir()?;
     let worker = WorkerBundle::of_source(CACHE_WORKER, directory.path())?;
     let tokio = tokio::runtime::Runtime::new()?;
-    let running = Dispatcher::new(worker.clone(), runtime_config());
-    let restarted = Dispatcher::new(worker, runtime_config());
+    let running = dispatcher(worker.clone(), runtime_config());
+    let restarted = dispatcher(worker, runtime_config());
 
     assert_eq!(respond(&tokio, &running, "PUT")?, "stored");
     assert_eq!(respond(&tokio, &running, "GET")?, "cached hit");
@@ -178,7 +182,7 @@ fn releases_invocation_owned_listeners_when_the_request_finishes()
         websocket: None,
     };
 
-    let handled = handle_job(&tokio, Dispatcher::new(worker, config), job);
+    let handled = handle_job(&tokio, dispatcher(worker, config), job);
     let JobResponse::Http(response) = responses.recv_timeout(Duration::from_secs(5))? else {
         return Err("Worker returned a non-HTTP response".into());
     };
@@ -246,7 +250,8 @@ export default {
         response,
         websocket: None,
     };
-    let execution = tokio.spawn_blocking(move || execute_request(&worker, &config, job, &stopped));
+    let execution =
+        tokio.spawn_blocking(move || execute_request(&packaged(worker, config), job, &stopped));
     assert_eq!(received.recv_timeout(Duration::from_secs(2))?.1, "handler");
     caller.cancel();
     assert_eq!(received.recv_timeout(Duration::from_secs(2))?.1, "retained");
@@ -328,7 +333,8 @@ export default {
         response,
         websocket: None,
     };
-    let execution = tokio.spawn_blocking(move || execute_request(&worker, &config, job, &stopped));
+    let execution =
+        tokio.spawn_blocking(move || execute_request(&packaged(worker, config), job, &stopped));
     let JobResponse::Http(response) = responses.recv_timeout(Duration::from_secs(5))? else {
         return Err("expected HTTP response".into());
     };
@@ -367,7 +373,7 @@ fn routes_worker_websocket_messages_through_the_native_bridge()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let worker_bundle = WorkerBundle::of_source(WEBSOCKET_WORKER, directory.path())?;
-    let dispatcher = Dispatcher::new(worker_bundle, runtime_config());
+    let dispatcher = dispatcher(worker_bundle, runtime_config());
     let (response_sender, response_receiver) = flume::bounded(1);
     let (websocket, bridge) = websocket_channels()?;
     let incoming_sender = bridge.incoming;
@@ -427,7 +433,7 @@ fn streams_worker_response_chunks_without_buffering_the_body()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let worker_bundle = WorkerBundle::of_source(STREAM_WORKER, directory.path())?;
-    let dispatcher = Dispatcher::new(worker_bundle, runtime_config());
+    let dispatcher = dispatcher(worker_bundle, runtime_config());
     let mut request = request("POST", "/upload");
     request.body = Some(vec![9, 8, 7]);
     let (response_sender, response_receiver) = flume::bounded(1);
@@ -483,15 +489,13 @@ fn loads_split_worker_modules_through_the_quickjs_loader() -> Result<(), Box<dyn
         runtime
             .set_loader(
                 WorkerResolver,
-                WorkerLoader {
-                    bundle: worker.clone(),
-                    storage: None,
-                },
+                WorkerLoader::<RuntimeApis>::new(worker.clone(), None),
             )
             .await;
         let context = rquickjs::AsyncContext::full(&runtime).await?;
         context
             .async_with(async |ctx| {
+                let worker = packaged(worker.clone(), runtime_config());
                 let _: Object = load_worker(&ctx, &worker).await?;
                 Ok::<_, Error>(())
             })
@@ -517,11 +521,8 @@ fn loads_builtins_without_source_compilation() -> Result<(), Box<dyn std::error:
         let environment = Object::new(ctx.clone())?;
         environment.set("FLAG", "request environment")?;
         ctx.globals().set("__tokamak_env", environment)?;
-        let vfs = Arc::new(Mutex::new(VirtualFileSystem::new(crate::fs::Bundle::new(
-            directory.path(),
-        ))));
-        crate::fs::install(&ctx, &vfs)?;
-        crate::compat::initialize(&ctx)?;
+        crate::fs::install_files(&ctx, directory.path())?;
+        initialize(&ctx)?;
         let module: Object = Module::import(&ctx, "cloudflare:workers")?.finish()?;
         let env: Object = module.get("env")?;
         assert_eq!(env.get::<_, String>("FLAG")?, "request environment");
@@ -591,7 +592,11 @@ fn run_worker(
     };
     let tokio = tokio::runtime::Runtime::new()?;
     tokio.block_on(tokio.spawn_blocking(move || {
-        execute_request(&worker, &runtime_config(), job, &CancellationToken::new())
+        execute_request(
+            &packaged(worker, runtime_config()),
+            job,
+            &CancellationToken::new(),
+        )
     }))??;
     Ok(responses.recv()?)
 }
@@ -615,13 +620,9 @@ fn exposes_bundle_tmp_and_device_operations() -> Result<(), Box<dyn std::error::
     );
     let context = Context::full(&runtime)?;
     context.with(|ctx| {
-        let vfs = Arc::new(Mutex::new(VirtualFileSystem::new(crate::fs::Bundle::new(
-            directory.path(),
-        ))));
-        crate::fs::install(&ctx, &vfs)
+        crate::fs::install_files(&ctx, directory.path())
             .map_err(|error| Error::Engine(format!("{error}; {:?}", ctx.catch())))?;
-        crate::compat::initialize(&ctx)
-            .map_err(|error| Error::Engine(format!("{error}; {:?}", ctx.catch())))?;
+        initialize(&ctx).map_err(|error| Error::Engine(format!("{error}; {:?}", ctx.catch())))?;
         let object: Object = Module::import(&ctx, "node:fs")
             .map_err(|error| Error::Engine(format!("{error}; {:?}", ctx.catch())))?
             .finish()
@@ -791,5 +792,51 @@ pub(crate) fn native_completion() -> crate::PluginReply {
         payload: b"null".to_vec(),
         failed: false,
         done: true,
+    }
+}
+
+/// `src/host.generated.d.ts`, generated from every part of the runtime.
+mod generated_declarations {
+    use std::path::Path;
+
+    use crate::typescript::{JsType, Module};
+
+    /// The contents of `src/host.generated.d.ts`.
+    fn declarations() -> String {
+        let modules = [
+            Module::new("tokamak:host", |types| {
+                // `builtins/runtime.ts` exports the bootstrap that Rust reads.
+                crate::dispatcher::bootstrap::Bootstrap::typescript(types);
+                crate::dispatcher::testutil::BindingInstallers::typescript(types);
+                crate::fs::node::declare_types(types);
+                crate::globals::native::declarations(types)
+            }),
+            Module::new("tokamak:storage", crate::storage::declarations),
+        ];
+        let mut file = String::from(concat!(
+            "// Generated from tokamak's Rust code; do not edit. Regenerate with\n",
+            "// TOKAMAK_GENERATE=1 cargo test -p tokamak --features native generated_declarations\n",
+        ));
+        for module in modules {
+            file.push('\n');
+            file.push_str(&module.declaration().replace("\n  \n", "\n\n"));
+        }
+        file
+    }
+
+    #[test]
+    fn generated_declarations_are_current() -> std::io::Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host.generated.d.ts");
+        let generated = declarations();
+        if std::env::var_os("TOKAMAK_GENERATE").is_some() {
+            std::fs::write(&path, &generated)?;
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            committed.replace("\r\n", "\n") == generated,
+            "src/host.generated.d.ts is out of date; regenerate it with \
+             TOKAMAK_GENERATE=1 cargo test -p tokamak --features native generated_declarations"
+        );
+        Ok(())
     }
 }
