@@ -9,7 +9,6 @@ use assert_cmd::Command;
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use serde_json::Value;
-use tokamak::entry_points::DEVELOPMENT_ENTRY_POINT;
 #[cfg(unix)]
 use tokamak::{
     HtmlHandling, ModuleType, NotFoundHandling, read_asset_manifest, read_worker_manifest,
@@ -1460,7 +1459,7 @@ fn links_only_the_runtime_parts_the_windows_app_declares() -> TestResult {
     };
     let development = || {
         linked(
-            DEVELOPMENT_ENTRY_POINT,
+            tokamak::entry_points::DEVELOPMENT_ENTRY_POINT,
             tokamak::native_protocol::DEV_SOCKET_HEADER,
         )
     };
@@ -1752,7 +1751,10 @@ fn dev_links_the_development_part() -> TestResult {
     dev_command(temporary.path(), &platform_pack, &project)?
         .assert()
         .failure()
-        .stderr(contains(format!("exporting [{DEVELOPMENT_ENTRY_POINT}]")));
+        .stderr(contains(format!(
+            "exporting [{}]",
+            tokamak::entry_points::DEVELOPMENT_ENTRY_POINT
+        )));
     Ok(())
 }
 
