@@ -109,7 +109,7 @@ jobs:
 
       - name: Verify packaged Worker mTLS
         if: matrix.target == 'macos-arm64'
-        run: cargo test -p tokamak --features native --test gateway packaged_worker::
+        run: "cargo test -p tokamak --features native --test gateway packaged_worker::"
 
       - name: Setup pnpm
         if: matrix.app
