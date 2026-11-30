@@ -1,10 +1,6 @@
-use std::path::{Path, PathBuf};
-
 use assert_cmd::Command;
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
-use serde_json::Value;
-use tokamak_cli::Target;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -17,7 +13,7 @@ fn scaffolds_plugin_names_that_are_javascript_keywords() -> TestResult {
         .arg(&path)
         .assert()
         .success();
-    let manifest: Value =
+    let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path.join("tokamak-plugin.json"))?)?;
     assert_eq!(manifest["api"]["export"], "createClass");
     assert!(
@@ -63,13 +59,14 @@ fn scaffolds_publishable_plugins_without_overwriting_existing_projects() -> Test
 /// Asserts that the plugin scaffolded at `path` is a publishable package declaring `platforms`,
 /// with the native packages of `families`.
 fn assert_publishable_plugin(
-    path: &Path,
+    path: &std::path::Path,
     platforms: Option<&str>,
     families: &[&str],
 ) -> TestResult {
-    let manifest: Value =
+    let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path.join("tokamak-plugin.json"))?)?;
-    let package: Value = serde_json::from_slice(&std::fs::read(path.join("package.json"))?)?;
+    let package: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path.join("package.json"))?)?;
     assert_eq!(package["type"], "module");
     assert_eq!(package["scripts"]["prepack"], "npm run check");
     assert_eq!(manifest["schemaVersion"], 2);
@@ -89,7 +86,7 @@ fn assert_publishable_plugin(
 }
 
 /// Asserts that the manifest's API and web modules exist in the plugin at `path`.
-fn assert_plugin_modules_exist(path: &Path, manifest: &Value) -> TestResult {
+fn assert_plugin_modules_exist(path: &std::path::Path, manifest: &serde_json::Value) -> TestResult {
     for module in [&manifest["api"]["module"], &manifest["web"]["module"]] {
         assert!(
             path.join(module.as_str().ok_or("missing module")?)
@@ -108,9 +105,10 @@ fn scaffolds_each_family_for_the_named_platforms() -> TestResult {
         .arg(&path)
         .assert()
         .success();
-    let manifest: Value =
+    let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path.join("tokamak-plugin.json"))?)?;
-    let package: Value = serde_json::from_slice(&std::fs::read(path.join("package.json"))?)?;
+    let package: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path.join("package.json"))?)?;
     assert_eq!(declared_platforms(&manifest)?, "android,ios");
     assert_eq!(manifest["id"], "phoneTools");
     assert_eq!(package["name"], "tokamak-plugin-phone-tools");
@@ -151,7 +149,7 @@ fn rejects_platforms_without_plugin_native_code_before_creating_files() -> TestR
 }
 
 /// The platforms `manifest` declares, sorted and comma-separated.
-fn declared_platforms(manifest: &Value) -> TestResult<String> {
+fn declared_platforms(manifest: &serde_json::Value) -> TestResult<String> {
     let platforms = manifest["platforms"]
         .as_object()
         .ok_or("missing platforms")?;
@@ -164,9 +162,9 @@ fn declared_platforms(manifest: &Value) -> TestResult<String> {
 /// and holds the family's native package, and only that, in the family's directory, whose
 /// module the manifest's classes name.
 fn assert_native_package(
-    path: &Path,
-    package: &Value,
-    manifest: &Value,
+    path: &std::path::Path,
+    package: &serde_json::Value,
+    manifest: &serde_json::Value,
     family: &str,
 ) -> TestResult {
     assert_eq!(
@@ -263,7 +261,11 @@ fn describing_pack(
 /// A stand-in pack for `target` in `packs`, declaring no variables, whose
 /// build entrypoint is the shell script `entrypoint`.
 #[cfg(unix)]
-fn stand_in_pack(packs: &Path, target: Target, entrypoint: &str) -> TestResult<PathBuf> {
+fn stand_in_pack(
+    packs: &std::path::Path,
+    target: tokamak_cli::Target,
+    entrypoint: &str,
+) -> TestResult<std::path::PathBuf> {
     use std::collections::BTreeMap;
 
     use tokamak_cli::{MANIFEST_FILE, PlatformPackManifest, write_manifest};
@@ -285,7 +287,7 @@ fn stand_in_pack(packs: &Path, target: Target, entrypoint: &str) -> TestResult<P
 
 /// A new Apple plugin, `deviceTools`, in a temporary directory.
 #[cfg(unix)]
-fn scaffolded_plugin() -> TestResult<(tempfile::TempDir, PathBuf)> {
+fn scaffolded_plugin() -> TestResult<(tempfile::TempDir, std::path::PathBuf)> {
     let root = tempfile::tempdir()?;
     let plugin = root.path().join("deviceTools");
     Command::cargo_bin("tok")?
@@ -298,7 +300,11 @@ fn scaffolded_plugin() -> TestResult<(tempfile::TempDir, PathBuf)> {
 
 /// `tok plugin` with `arguments` in `plugin`, finding packs in `packs`.
 #[cfg(unix)]
-fn tok_plugin(plugin: &Path, packs: &Path, arguments: &[&str]) -> TestResult<Command> {
+fn tok_plugin(
+    plugin: &std::path::Path,
+    packs: &std::path::Path,
+    arguments: &[&str],
+) -> TestResult<Command> {
     let mut command = Command::cargo_bin("tok")?;
     command
         .arg("plugin")
@@ -478,7 +484,7 @@ fn lists_signing_assets_with_the_ios_platform_pack() -> TestResult {
     let packs = tempfile::tempdir()?;
     let pack = stand_in_pack(
         packs.path(),
-        Target::IosArm64,
+        tokamak_cli::Target::IosArm64,
         "printf '%s from %s\\n' \"$*\" \"$PWD\"\n",
     )?;
 

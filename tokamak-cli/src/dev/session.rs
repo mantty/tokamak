@@ -1410,7 +1410,6 @@ mod tests {
         )?;
 
         let summary = super::DevelopmentSummary {
-            platform: Platform::Windows,
             bundle_dir: temporary.path().to_owned(),
             app_slug: "my-app".to_owned(),
             identifier: "com.example.my-app".to_owned(),
