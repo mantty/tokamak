@@ -25,7 +25,7 @@ const NODE_ADAPTERS_VERSION = "v22.18.0";
 const OUTPUT = path.join(import.meta.dirname, "..", "tokamak", "src", "streams", "node.js");
 
 // The only module specifiers the generated bundle may import. Each one is a
-// builtin the Tokamak runtime resolves (see tokamak/src/runtime_modules.rs).
+// builtin the Tokamak runtime resolves (see tokamak/src/host_module/runtime_modules.rs).
 const ALLOWED_IMPORTS = new Set(["node:buffer", "node:events", "node:process", "node:string_decoder"]);
 
 // readable-stream requires bare "buffer", "events", "string_decoder/" and

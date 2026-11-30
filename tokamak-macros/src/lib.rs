@@ -42,8 +42,8 @@ fn js_type(input: &DeriveInput) -> syn::Result<Tokens> {
     let typescript = typescript(input)?;
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
-        impl #impl_generics ::tokamak::typescript::JsType for #name #type_generics #where_clause {
-            fn typescript(types: &mut ::tokamak::typescript::Types) -> String {
+        impl #impl_generics ::tokamak::typescript_types::JsType for #name #type_generics #where_clause {
+            fn typescript(types: &mut ::tokamak::typescript_types::Types) -> String {
                 #typescript
             }
         }
@@ -57,7 +57,7 @@ fn typescript(input: &DeriveInput) -> syn::Result<Tokens> {
     for option in ["try_from", "from"] {
         if let Some(source) = attribute_value(&input.attrs, "serde", option)? {
             let source: Type = syn::parse_str(&source)?;
-            return Ok(quote!(<#source as ::tokamak::typescript::JsType>::typescript(types)));
+            return Ok(quote!(<#source as ::tokamak::typescript_types::JsType>::typescript(types)));
         }
     }
     let label = match attribute_value(&input.attrs, "serde", "rename")? {
@@ -74,11 +74,11 @@ fn typescript(input: &DeriveInput) -> syn::Result<Tokens> {
                 ));
             };
             let properties = properties(fields, rename)?;
-            quote!(::tokamak::typescript::interface(#label, &[#(#properties),*]))
+            quote!(::tokamak::typescript_types::interface(#label, &[#(#properties),*]))
         }
         Data::Enum(data) => {
             let variants = variants(input, data, rename)?;
-            quote!(::tokamak::typescript::alias(#label, &[#(#variants),*].join(" | ")))
+            quote!(::tokamak::typescript_types::alias(#label, &[#(#variants),*].join(" | ")))
         }
         Data::Union(_) => {
             let message = "JsType is derived for structs and enums";
@@ -112,8 +112,8 @@ fn property(field: &syn::Field, rename: Option<Rename>) -> syn::Result<Tokens> {
     Ok(quote! {
         (
             #name,
-            #defaulted || <#field_type as ::tokamak::typescript::JsType>::OPTIONAL,
-            <#field_type as ::tokamak::typescript::JsType>::typescript(types),
+            #defaulted || <#field_type as ::tokamak::typescript_types::JsType>::OPTIONAL,
+            <#field_type as ::tokamak::typescript_types::JsType>::typescript(types),
         )
     })
 }
@@ -138,12 +138,12 @@ fn variants(
             match (&tag, &variant.fields) {
                 (None, Fields::Unit) => Ok(quote!(#literal.to_owned())),
                 (Some(tag), Fields::Unit) => {
-                    Ok(quote!(::tokamak::typescript::object(&[(#tag, false, #literal.to_owned())])))
+                    Ok(quote!(::tokamak::typescript_types::object(&[(#tag, false, #literal.to_owned())])))
                 }
                 (Some(tag), Fields::Named(fields)) => {
                     let properties = properties(fields, rename_all(&variant.attrs)?)?;
                     Ok(quote! {
-                        ::tokamak::typescript::object(&[(#tag, false, #literal.to_owned()), #(#properties),*])
+                        ::tokamak::typescript_types::object(&[(#tag, false, #literal.to_owned()), #(#properties),*])
                     })
                 }
                 _ => Err(syn::Error::new_spanned(
@@ -161,11 +161,11 @@ fn untagged_variant(variant: &syn::Variant) -> syn::Result<Tokens> {
     match &variant.fields {
         Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
             let field_type = &fields.unnamed[0].ty;
-            Ok(quote!(<#field_type as ::tokamak::typescript::JsType>::typescript(types)))
+            Ok(quote!(<#field_type as ::tokamak::typescript_types::JsType>::typescript(types)))
         }
         Fields::Named(fields) => {
             let properties = properties(fields, rename_all(&variant.attrs)?)?;
-            Ok(quote!(::tokamak::typescript::object(&[#(#properties),*])))
+            Ok(quote!(::tokamak::typescript_types::object(&[#(#properties),*])))
         }
         _ => Err(syn::Error::new_spanned(
             variant,
@@ -317,13 +317,13 @@ fn host_declaration(function: &ItemFn) -> syn::Result<Tokens> {
     Ok(quote! {
         #[cfg(test)]
         #[doc(hidden)]
-        #visibility fn #name(types: &mut ::tokamak::typescript::Types) -> ::tokamak::typescript::Signature {
+        #visibility fn #name(types: &mut ::tokamak::typescript_types::Types) -> ::tokamak::typescript_types::Signature {
             #declaration
         }
     })
 }
 
-/// The expression of a function's `::tokamak::typescript::Signature`, which uses
+/// The expression of a function's `::tokamak::typescript_types::Signature`, which uses
 /// `types`. A method's receiver is not a parameter.
 fn signature_declaration(signature: &Signature) -> Tokens {
     let parameters = signature
@@ -337,12 +337,12 @@ fn signature_declaration(signature: &Signature) -> Tokens {
         .map(|(index, typed)| {
             let name = parameter_name(&typed.pat).unwrap_or_else(|| format!("arg{index}"));
             let parameter_type = erased(&typed.ty);
-            quote!(<#parameter_type as ::tokamak::typescript::JsParameter>::parameter(#name, types))
+            quote!(<#parameter_type as ::tokamak::typescript_types::JsParameter>::parameter(#name, types))
         });
     let returns = returns(signature);
     quote! {
-        ::tokamak::typescript::Signature::new(
-            ::tokamak::typescript::parameters([#(#parameters),*]),
+        ::tokamak::typescript_types::Signature::new(
+            ::tokamak::typescript_types::parameters([#(#parameters),*]),
             #returns,
         )
     }
@@ -375,12 +375,12 @@ fn returns(signature: &Signature) -> Tokens {
     if signature.asyncness.is_some() {
         promise(&output)
     } else {
-        quote!(<#output as ::tokamak::typescript::JsReturn>::returns(types))
+        quote!(<#output as ::tokamak::typescript_types::JsReturn>::returns(types))
     }
 }
 
 fn promise(output: &Tokens) -> Tokens {
-    quote!(::tokamak::typescript::promise(&<#output as ::tokamak::typescript::JsReturn>::returns(types)))
+    quote!(::tokamak::typescript_types::promise(&<#output as ::tokamak::typescript_types::JsReturn>::returns(types)))
 }
 
 /// `Output` of `impl Future<Output = Output>`.
@@ -429,8 +429,8 @@ pub fn derive_js_class(input: TokenStream) -> TokenStream {
     let label = class.to_string();
     let class_type = erased(&syn::parse_quote!(#class));
     quote! {
-        impl ::tokamak::typescript::JsType for rquickjs::Class<'_, #class_type> {
-            fn typescript(types: &mut ::tokamak::typescript::Types) -> String {
+        impl ::tokamak::typescript_types::JsType for rquickjs::Class<'_, #class_type> {
+            fn typescript(types: &mut ::tokamak::typescript_types::Types) -> String {
                 types.class(#label, ::std::any::type_name::<Self>(), |_| Vec::new())
             }
         }
@@ -485,15 +485,15 @@ fn class_declaration(implementation: &syn::ItemImpl) -> syn::Result<Tokens> {
         ReplaceSelf(&implementation.self_ty).visit_signature_mut(&mut signature);
         members.push(if qjs_flag(&method.attrs, "get")? {
             let returns = returns(&signature);
-            quote!(::tokamak::typescript::getter(#name, &#returns))
+            quote!(::tokamak::typescript_types::getter(#name, &#returns))
         } else {
             let declaration = signature_declaration(&signature);
             quote!(#declaration.method(#name))
         });
     }
     Ok(quote! {
-        impl ::tokamak::typescript::JsType for rquickjs::Class<'_, #class_type> {
-            fn typescript(types: &mut ::tokamak::typescript::Types) -> String {
+        impl ::tokamak::typescript_types::JsType for rquickjs::Class<'_, #class_type> {
+            fn typescript(types: &mut ::tokamak::typescript_types::Types) -> String {
                 types.class(#label, ::std::any::type_name::<Self>(), |types| vec![#(#members),*])
             }
         }
@@ -588,8 +588,8 @@ pub fn host_functions(input: TokenStream) -> TokenStream {
 
         #[cfg(test)]
         #visibility fn host_declarations(
-            types: &mut ::tokamak::typescript::Types,
-        ) -> Vec<(&'static str, ::tokamak::typescript::Signature)> {
+            types: &mut ::tokamak::typescript_types::Types,
+        ) -> Vec<(&'static str, ::tokamak::typescript_types::Signature)> {
             vec![#(#declarations),*]
         }
     }

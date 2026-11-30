@@ -1,63 +1,70 @@
 #![allow(clippy::missing_errors_doc)]
 #![allow(clippy::elidable_lifetime_names)]
 #![allow(clippy::needless_pass_by_value)]
+#![allow(clippy::wildcard_imports)]
 
 //! Native `node:fs` bindings for the tokamak `QuickJS` runtime.
 
 use std::sync::{Arc, Mutex};
 
 use crate::fs::vfs::{
-    CopyOptions, DirectoryEntry, Error as VfsError, ErrorKind, MAX_PATH_LENGTH, MAX_PATH_SEGMENTS,
-    NodeType, OpenOptions, Result as VfsResult, Stat, VirtualFileSystem, escape_at,
-    escaped_in_names, normalized_path, push_escape,
+    Code, CopyOptions, DirectoryEntry, Error as VfsError, ErrorKind, MAX_PATH_LENGTH,
+    MAX_PATH_SEGMENTS, NodeType, OpenOptions, Result as VfsResult, Stat, VirtualFileSystem,
+    escape_at, escaped_in_names, normalized_path, push_escape,
 };
-use crate::lock;
+use crate::sync::mutex::lock;
 use rquickjs::function::{IntoJsFunc, Opt, Rest, This};
 use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::{
-    Array, ArrayBuffer, BigInt, Constructor, Ctx, Exception, Function, Object, Promise, TypedArray,
-    Value, qjs,
+    Array, ArrayBuffer, BigInt, Coerced, Constructor, Ctx, Exception, FromJs, Function, IntoJs,
+    Object, Promise, Result, TypedArray, Value, qjs,
 };
-use rquickjs::{Coerced, FromJs, IntoJs};
 use url::Url;
 
-mod callback_api;
+mod callback_arguments;
+mod callbacks;
+mod content;
+pub(crate) mod context;
+mod descriptors;
+mod directories;
+mod errors;
 pub(crate) mod exports;
 mod file_handle;
-mod filesystem_operations;
 mod glob;
+pub(crate) mod handle;
 mod javascript_objects;
+mod links;
+mod metadata;
+mod operation;
+mod options;
+mod paths;
+mod promises;
 mod reads;
+mod registration;
 #[cfg(test)]
 mod tests;
+mod values;
 mod writes;
 
-#[allow(clippy::wildcard_imports)]
-use callback_api::*;
-#[allow(clippy::wildcard_imports)]
+use callback_arguments::*;
+use callbacks::*;
+use content::*;
+use descriptors::*;
+use directories::*;
+use errors::*;
 use file_handle::*;
-#[allow(clippy::wildcard_imports)]
-use filesystem_operations::*;
-#[allow(clippy::wildcard_imports)]
 use glob::*;
-#[allow(clippy::wildcard_imports)]
+use handle::*;
 use javascript_objects::*;
-#[allow(clippy::wildcard_imports)]
+use links::*;
+use metadata::*;
+use operation::*;
+use options::*;
+use paths::*;
+use promises::*;
 use reads::*;
-#[allow(clippy::wildcard_imports)]
+use registration::*;
+use values::*;
 use writes::*;
 
-pub use exports::{
-    MODULE_NAME, NodeFsModule, NodeFsPromisesModule, PROMISES_MODULE_NAME, install,
-    read_bundle_file, working_directory,
-};
-use exports::{VfsHandle, VfsUserData};
-
-/// Adds the host types that `fs/node`'s TypeScript modules use to `types`.
-#[cfg(test)]
-pub(crate) fn declare_types(types: &mut crate::typescript::Types) {
-    use crate::typescript::JsType;
-    <rquickjs::Class<'_, FileHandleState>>::typescript(types);
-    DirEntryRecord::typescript(types);
-    StatRecord::typescript(types);
-}
+pub use handle::working_directory;

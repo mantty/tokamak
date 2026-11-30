@@ -1,36 +1,30 @@
-//! Read-only bundle storage for the virtual filesystem.
+//! Reading the read-only packaged bundle from the host's filesystem.
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
-use super::nodes::{Directory, FileNode, Node};
+use super::error::{Error, ErrorKind, Result};
 use super::path::encoded_name;
-use super::{Bundle, DirectoryEntry, Error, ErrorKind, NodeType, Result};
+use super::types::{Bundle, DirectoryEntry, NodeType};
 
 impl Bundle {
-    pub(super) fn node(&self, relative: &Path) -> Result<Option<Node>> {
-        let metadata = match fs::symlink_metadata(self.root.join(relative)) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(Error::from_io(&error)),
-        };
-        let file_type = metadata.file_type();
-        if file_type.is_symlink() {
-            return Err(Error::new(ErrorKind::Unsupported));
+    /// Create a bundle view over a tokamak `bundle` directory.
+    #[must_use]
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: Arc::from(root),
         }
-        if file_type.is_dir() {
-            return Ok(Some(Node::Directory(Directory::bundle(
-                self.clone(),
-                relative.to_owned(),
-            ))));
+    }
+
+    /// Whether `relative` names a file or a directory, or `None` when nothing
+    /// exists there.
+    pub(super) fn kind(&self, relative: &Path) -> Result<Option<NodeType>> {
+        match fs::symlink_metadata(self.root.join(relative)) {
+            Ok(metadata) => entry_kind(metadata.file_type()).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Error::from_io(&error)),
         }
-        if file_type.is_file() {
-            return Ok(Some(Node::File(FileNode::Bundle {
-                bundle: self.clone(),
-                relative: relative.to_owned(),
-            })));
-        }
-        Err(Error::new(ErrorKind::Unsupported))
     }
 
     pub(super) fn metadata(&self, relative: &Path) -> Result<fs::Metadata> {
@@ -70,13 +64,7 @@ impl Bundle {
                 .into_string()
                 .map_err(|_| Error::new(ErrorKind::InvalidPath))?;
             let file_type = entry.file_type().map_err(|error| Error::from_io(&error))?;
-            let kind = if file_type.is_file() {
-                NodeType::File
-            } else if file_type.is_dir() {
-                NodeType::Directory
-            } else {
-                return Err(Error::new(ErrorKind::Unsupported));
-            };
+            let kind = entry_kind(file_type)?;
             entries.push(DirectoryEntry {
                 name: encoded_name(&name),
                 kind,
@@ -85,5 +73,16 @@ impl Bundle {
         }
         entries.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(entries)
+    }
+}
+
+/// The kind of a bundle entry, which is a file or a directory.
+fn entry_kind(file_type: fs::FileType) -> Result<NodeType> {
+    if file_type.is_file() {
+        Ok(NodeType::File)
+    } else if file_type.is_dir() {
+        Ok(NodeType::Directory)
+    } else {
+        Err(Error::new(ErrorKind::Unsupported))
     }
 }

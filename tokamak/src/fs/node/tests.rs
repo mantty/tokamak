@@ -1,46 +1,53 @@
-use super::{MODULE_NAME, PROMISES_MODULE_NAME, install};
-use crate::fs::vfs::{Bundle, VirtualFileSystem};
-use rquickjs::{Context, Ctx, Module, Object, Promise, Runtime};
+use super::context::install_files;
+use super::exports::{MODULE_NAME, PROMISES_MODULE_NAME};
+use rquickjs::{Context, Ctx, Function, Module, Object, Promise, Runtime};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn node_fs_runtime(root: &Path) -> rquickjs::Result<Runtime> {
     let runtime = Runtime::new()?;
-    crate::dispatcher::configure_worker_loader(
+    crate::worker::dispatcher::dispatch::testutil::configure_worker_loader(
         &runtime,
-        &crate::quickjs::WorkerBundle::new(
-            crate::packaging::WorkerManifest::es_modules("entry.js", &[]),
-            crate::packaging::PackageLayout::new(root),
+        &crate::worker::worker_bundle::WorkerBundle::new(
+            crate::package::format::WorkerManifest::es_modules("entry.js", &[]),
+            crate::package::format::PackageLayout::new(root),
         ),
     );
     Ok(runtime)
 }
 
 fn install_node_fs(ctx: &Ctx<'_>, root: &Path) -> rquickjs::Result<()> {
-    let vfs = Arc::new(Mutex::new(VirtualFileSystem::new(Bundle::new(root))));
-    install(ctx, &vfs)?;
-    crate::compat::initialize(ctx)?;
+    install_files(ctx, root)?;
+    crate::worker::dispatcher::dispatch::testutil::initialize(ctx)?;
     Ok(())
+}
+
+/// What `script` evaluates to in a context of its own that has node:fs.
+fn evaluate(script: &str) -> TestResult<String> {
+    let directory = tempfile::tempdir()?;
+    let runtime = node_fs_runtime(directory.path())?;
+    let context = Context::full(&runtime)?;
+    context.with(|ctx| {
+        install_node_fs(&ctx, directory.path())?;
+        Ok(ctx.eval(script)?)
+    })
 }
 
 fn assert_module_exports(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     let namespace: Object = Module::import(ctx, MODULE_NAME)?.finish()?;
     let default: Object = namespace.get("default")?;
-    assert!(default.get::<_, rquickjs::Function>("readFileSync").is_ok());
+    assert!(default.get::<_, Function>("readFileSync").is_ok());
     assert!(namespace.get::<_, Object>("promises").is_ok());
     let promises_namespace: Object = Module::import(ctx, PROMISES_MODULE_NAME)?.finish()?;
-    assert!(
-        promises_namespace
-            .get::<_, rquickjs::Function>("readFile")
-            .is_ok()
-    );
+    assert!(promises_namespace.get::<_, Function>("readFile").is_ok());
     assert!(promises_namespace.get::<_, Object>("default").is_ok());
     Ok(())
 }
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn exposes_the_native_node_fs_surface() -> Result<(), Box<dyn std::error::Error>> {
+fn exposes_the_native_node_fs_surface() -> TestResult {
     let directory = tempfile::tempdir()?;
     std::fs::create_dir_all(directory.path().join("config"))?;
     std::fs::write(
@@ -49,7 +56,7 @@ fn exposes_the_native_node_fs_surface() -> Result<(), Box<dyn std::error::Error>
     )?;
     let runtime = node_fs_runtime(directory.path())?;
     let context = Context::full(&runtime)?;
-    context.with(|ctx| -> Result<(), Box<dyn std::error::Error>> {
+    context.with(|ctx| -> TestResult {
             install_node_fs(&ctx, directory.path())?;
             assert_module_exports(&ctx)?;
             let result: String = ctx.eval(
@@ -257,12 +264,12 @@ fn exposes_the_native_node_fs_surface() -> Result<(), Box<dyn std::error::Error>
 }
 
 #[test]
-fn gives_each_context_a_fresh_tmp_directory() -> Result<(), Box<dyn std::error::Error>> {
+fn gives_each_context_a_fresh_tmp_directory() -> TestResult {
     let directory = tempfile::tempdir()?;
     let runtime = node_fs_runtime(directory.path())?;
 
     let first = Context::full(&runtime)?;
-    first.with(|ctx| -> Result<(), Box<dyn std::error::Error>> {
+    first.with(|ctx| -> TestResult {
         install_node_fs(&ctx, directory.path())?;
         ctx.eval::<(), _>(
             r#"process.getBuiltinModule("node:fs").writeFileSync("/tmp/only-here", "value")"#,
@@ -272,7 +279,7 @@ fn gives_each_context_a_fresh_tmp_directory() -> Result<(), Box<dyn std::error::
     drop(first);
 
     let second = Context::full(&runtime)?;
-    second.with(|ctx| -> Result<(), Box<dyn std::error::Error>> {
+    second.with(|ctx| -> TestResult {
         install_node_fs(&ctx, directory.path())?;
         let exists: bool =
             ctx.eval(r#"process.getBuiltinModule("node:fs").existsSync("/tmp/only-here")"#)?;
@@ -283,113 +290,88 @@ fn gives_each_context_a_fresh_tmp_directory() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
-fn dirents_report_their_libuv_type() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
-    let runtime = node_fs_runtime(directory.path())?;
-    let context = Context::full(&runtime)?;
-    context.with(|ctx| -> Result<(), Box<dyn std::error::Error>> {
-        install_node_fs(&ctx, directory.path())?;
-        let result: String = ctx.eval(
-            r#"(() => {
-              const fs = process.getBuiltinModule("node:fs");
-              const file = new fs.Dirent("value.txt", 1, "/tmp");
-              const device = new fs.Dirent("zero", 6, "/dev");
-              const directory = new fs.Dirent("data", 2, "/tmp");
-              return JSON.stringify({
-                file: [file.isFile(), file.isCharacterDevice(), file.isDirectory()],
-                device: [device.isFile(), device.isCharacterDevice(), device.isDirectory()],
-                directory: [directory.isFile(), directory.isCharacterDevice(), directory.isDirectory()],
-              });
-            })()"#,
-        )?;
-        assert_eq!(
-            result,
-            r#"{"file":[true,false,false],"device":[false,true,false],"directory":[false,false,true]}"#
-        );
-        Ok(())
-    })
+fn dirents_report_their_libuv_type() -> TestResult {
+    let result = evaluate(
+        r#"(() => {
+          const fs = process.getBuiltinModule("node:fs");
+          const file = new fs.Dirent("value.txt", 1, "/tmp");
+          const device = new fs.Dirent("zero", 6, "/dev");
+          const directory = new fs.Dirent("data", 2, "/tmp");
+          return JSON.stringify({
+            file: [file.isFile(), file.isCharacterDevice(), file.isDirectory()],
+            device: [device.isFile(), device.isCharacterDevice(), device.isDirectory()],
+            directory: [directory.isFile(), directory.isCharacterDevice(), directory.isDirectory()],
+          });
+        })()"#,
+    )?;
+    assert_eq!(
+        result,
+        r#"{"file":[true,false,false],"device":[false,true,false],"directory":[false,false,true]}"#
+    );
+    Ok(())
 }
 
 #[test]
-fn writes_the_viewed_bytes_of_each_supported_typed_array() -> Result<(), Box<dyn std::error::Error>>
-{
-    let directory = tempfile::tempdir()?;
-    let runtime = node_fs_runtime(directory.path())?;
-    let context = Context::full(&runtime)?;
-    context.with(|ctx| -> Result<(), Box<dyn std::error::Error>> {
-        install_node_fs(&ctx, directory.path())?;
-        let result: String = ctx.eval(
-            r#"(() => {
-              const fs = process.getBuiltinModule("node:fs");
-              const source = Uint8Array.from({ length: 16 }, (_, index) => index);
-              const types = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array,
-                BigUint64Array, BigInt64Array, Float32Array, Float64Array, Uint8ClampedArray];
-              return JSON.stringify(types.map(type => {
-                const view = new type(source.buffer, 8, 8 / type.BYTES_PER_ELEMENT);
-                try { fs.writeFileSync("/tmp/typed", view); }
-                catch (error) { return `${type.name}: ${error.message}`; }
-                return `${type.name}: ${[...fs.readFileSync("/tmp/typed")]}`;
-              }));
-            })()"#,
-        )?;
-        assert_eq!(
-            result,
-            r#"["Uint8Array: 8,9,10,11,12,13,14,15","Int8Array: 8,9,10,11,12,13,14,15","Uint16Array: 8,9,10,11,12,13,14,15","Int16Array: 8,9,10,11,12,13,14,15","Uint32Array: 8,9,10,11,12,13,14,15","Int32Array: 8,9,10,11,12,13,14,15","BigUint64Array: 8,9,10,11,12,13,14,15","BigInt64Array: 8,9,10,11,12,13,14,15","Float32Array: 8,9,10,11,12,13,14,15","Float64Array: 8,9,10,11,12,13,14,15","Uint8ClampedArray: 8,9,10,11,12,13,14,15"]"#
-        );
-        Ok(())
-    })
+fn writes_the_viewed_bytes_of_each_supported_typed_array() -> TestResult {
+    let result = evaluate(
+        r#"(() => {
+          const fs = process.getBuiltinModule("node:fs");
+          const source = Uint8Array.from({ length: 16 }, (_, index) => index);
+          const types = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array,
+            BigUint64Array, BigInt64Array, Float32Array, Float64Array, Uint8ClampedArray];
+          return JSON.stringify(types.map(type => {
+            const view = new type(source.buffer, 8, 8 / type.BYTES_PER_ELEMENT);
+            try { fs.writeFileSync("/tmp/typed", view); }
+            catch (error) { return `${type.name}: ${error.message}`; }
+            return `${type.name}: ${[...fs.readFileSync("/tmp/typed")]}`;
+          }));
+        })()"#,
+    )?;
+    assert_eq!(
+        result,
+        r#"["Uint8Array: 8,9,10,11,12,13,14,15","Int8Array: 8,9,10,11,12,13,14,15","Uint16Array: 8,9,10,11,12,13,14,15","Int16Array: 8,9,10,11,12,13,14,15","Uint32Array: 8,9,10,11,12,13,14,15","Int32Array: 8,9,10,11,12,13,14,15","BigUint64Array: 8,9,10,11,12,13,14,15","BigInt64Array: 8,9,10,11,12,13,14,15","Float32Array: 8,9,10,11,12,13,14,15","Float64Array: 8,9,10,11,12,13,14,15","Uint8ClampedArray: 8,9,10,11,12,13,14,15"]"#
+    );
+    Ok(())
 }
 
 #[test]
-fn opening_with_a_truncating_flag_empties_the_file() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
-    let runtime = node_fs_runtime(directory.path())?;
-    let context = Context::full(&runtime)?;
-    context.with(|ctx| -> Result<(), Box<dyn std::error::Error>> {
-        install_node_fs(&ctx, directory.path())?;
-        let result: String = ctx.eval(
-            r#"(() => {
-              const fs = process.getBuiltinModule("node:fs");
-              const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC } = fs.constants;
-              const flags = ["w", "w+", O_WRONLY | O_CREAT | O_TRUNC, O_RDWR | O_TRUNC, "r+", O_RDWR];
-              return JSON.stringify(flags.map(flag => {
-                fs.writeFileSync("/tmp/truncated", Uint8Array.from([9, 9]));
-                const fd = fs.openSync("/tmp/truncated", flag);
-                fs.writeSync(fd, Uint8Array.from([1]));
-                fs.closeSync(fd);
-                return [...fs.readFileSync("/tmp/truncated")];
-              }));
-            })()"#,
-        )?;
-        assert_eq!(result, "[[1],[1],[1],[1],[1,9],[1,9]]");
-        Ok(())
-    })
+fn opening_with_a_truncating_flag_empties_the_file() -> TestResult {
+    let result = evaluate(
+        r#"(() => {
+          const fs = process.getBuiltinModule("node:fs");
+          const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC } = fs.constants;
+          const flags = ["w", "w+", O_WRONLY | O_CREAT | O_TRUNC, O_RDWR | O_TRUNC, "r+", O_RDWR];
+          return JSON.stringify(flags.map(flag => {
+            fs.writeFileSync("/tmp/truncated", Uint8Array.from([9, 9]));
+            const fd = fs.openSync("/tmp/truncated", flag);
+            fs.writeSync(fd, Uint8Array.from([1]));
+            fs.closeSync(fd);
+            return [...fs.readFileSync("/tmp/truncated")];
+          }));
+        })()"#,
+    )?;
+    assert_eq!(result, "[[1],[1],[1],[1],[1,9],[1,9]]");
+    Ok(())
 }
 
 #[test]
-fn recursive_operations_end_in_a_directory_cycle() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
-    let runtime = node_fs_runtime(directory.path())?;
-    let context = Context::full(&runtime)?;
-    context.with(|ctx| -> Result<(), Box<dyn std::error::Error>> {
-        install_node_fs(&ctx, directory.path())?;
-        let result: String = ctx.eval(
-            r#"(() => {
-              const fs = process.getBuiltinModule("node:fs");
-              const outcome = run => { try { return run(); } catch (error) { return error.code; } };
-              fs.mkdirSync("/tmp/cycle/sub", { recursive: true });
-              fs.symlinkSync("/tmp/cycle", "/tmp/cycle/up");
-              fs.renameSync("/tmp/cycle/up", "/tmp/cycle/sub/loop");
-              return JSON.stringify([
-                outcome(() => fs.readdirSync("/tmp/cycle", { recursive: true }).length),
-                outcome(() => fs.globSync("**", { cwd: "/tmp/cycle" }).length),
-                outcome(() => fs.cpSync("/tmp/cycle", "/tmp/copy", { recursive: true })),
-                outcome(() => fs.rmSync("/tmp/cycle", { recursive: true })),
-                fs.existsSync("/tmp/cycle"),
-              ]);
-            })()"#,
-        )?;
-        assert_eq!(result, r#"[47,47,"EINVAL",null,false]"#);
-        Ok(())
-    })
+fn recursive_operations_end_in_a_directory_cycle() -> TestResult {
+    let result = evaluate(
+        r#"(() => {
+          const fs = process.getBuiltinModule("node:fs");
+          const outcome = run => { try { return run(); } catch (error) { return error.code; } };
+          fs.mkdirSync("/tmp/cycle/sub", { recursive: true });
+          fs.symlinkSync("/tmp/cycle", "/tmp/cycle/up");
+          fs.renameSync("/tmp/cycle/up", "/tmp/cycle/sub/loop");
+          return JSON.stringify([
+            outcome(() => fs.readdirSync("/tmp/cycle", { recursive: true }).length),
+            outcome(() => fs.globSync("**", { cwd: "/tmp/cycle" }).length),
+            outcome(() => fs.cpSync("/tmp/cycle", "/tmp/copy", { recursive: true })),
+            outcome(() => fs.rmSync("/tmp/cycle", { recursive: true })),
+            fs.existsSync("/tmp/cycle"),
+          ]);
+        })()"#,
+    )?;
+    assert_eq!(result, r#"[47,47,"EINVAL",null,false]"#);
+    Ok(())
 }

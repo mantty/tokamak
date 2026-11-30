@@ -3,11 +3,13 @@ use std::time::Instant;
 
 use serde_json::{Value as Json, json};
 
-use super::authorizer::TRANSACTION_REFUSED;
-use super::statement::{self, Param};
-use super::{D1Database, Migrations, is_blank};
-use crate::lock;
-use crate::storage::{Location, Open};
+use super::{
+    D1Database, Migrations, Output, Param, TRANSACTION_REFUSED, Value, allowed_name,
+    allowed_pragma, boolean, describe, is_blank, run_query, run_script,
+};
+use crate::storage::sqlite;
+use crate::storage::store::{Location, Open};
+use crate::sync::mutex::lock;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -201,7 +203,7 @@ fn interrupts_a_query_past_its_deadline() -> TestResult {
     let session = lock(&database.session);
     *lock(&session.access.deadline) = Some(Instant::now());
 
-    let result = statement::query(
+    let result = run_query(
         &session.connection,
         "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n",
         &[],
@@ -321,7 +323,7 @@ fn binds_numbers_as_reals_and_arrays_as_blobs() -> TestResult {
     let (_directory, database) = database()?;
     let session = lock(&database.session);
 
-    let bound = statement::query(
+    let bound = run_query(
         &session.connection,
         "SELECT typeof(?), typeof(?), typeof(?), typeof(?)",
         &[
@@ -421,6 +423,196 @@ fn migrations_run_under_the_authorizer() -> TestResult {
     assert_eq!(
         failure,
         Some(format!("Migration 0001.sql failed: {TRANSACTION_REFUSED}"))
+    );
+    Ok(())
+}
+
+#[test]
+fn reserves_names_beginning_cf_in_any_case() {
+    for (name, allowed) in [
+        ("users", true),
+        ("_cf", true),
+        ("cf_users", true),
+        ("_cf_KV", false),
+        ("_CF_metadata", false),
+    ] {
+        assert_eq!(allowed_name(name), allowed, "{name}");
+    }
+}
+
+#[test]
+fn permits_introspection_pragmas_for_allowed_names() {
+    for (pragma, argument, allowed) in [
+        ("table_list", None, true),
+        ("table_info", Some("users"), true),
+        ("table_info", Some("_cf_KV"), false),
+        ("index_list", None, false),
+        ("TABLE_LIST", None, false),
+    ] {
+        assert_eq!(
+            allowed_pragma(pragma, argument),
+            allowed,
+            "{pragma} {argument:?}"
+        );
+    }
+}
+
+#[test]
+fn permits_pragmas_with_their_argument_forms() {
+    for (pragma, argument, allowed) in [
+        ("page_size", None, true),
+        ("page_size", Some("4096"), false),
+        ("foreign_keys", Some("OFF"), true),
+        ("foreign_keys", None, true),
+        ("foreign_keys", Some("maybe"), false),
+        ("quick_check", Some("10"), true),
+        ("optimize", None, true),
+        ("optimize", Some("65538"), true),
+        ("optimize", Some("all"), false),
+        ("journal_mode", Some("delete"), false),
+    ] {
+        assert_eq!(
+            allowed_pragma(pragma, argument),
+            allowed,
+            "{pragma} {argument:?}"
+        );
+    }
+}
+
+#[test]
+fn reads_booleans_as_workerd_does() {
+    for value in ["1", "0", "ON", "'yes'", "\"false\"", "trueish", "Offline"] {
+        assert!(boolean(value), "{value}");
+    }
+    for value in ["", "2", "maybe", "'tr'"] {
+        assert!(!boolean(value), "{value}");
+    }
+}
+
+fn connection() -> Result<(tempfile::TempDir, rusqlite::Connection), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let connection = sqlite::open(&directory.path().join("d1.sqlite"))?;
+    Ok((directory, connection))
+}
+
+#[test]
+fn returns_the_last_statements_rows_and_counters() -> TestResult {
+    let (_directory, connection) = connection()?;
+    run_script(
+        &connection,
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, data BLOB);",
+    )?;
+
+    let inserted = run_query(
+        &connection,
+        "INSERT INTO t (name, data) VALUES (?, ?)",
+        &[Param::Text("a".to_owned()), Param::Blob(vec![1, 2])],
+    )?;
+    let rows = run_query(
+        &connection,
+        "INSERT INTO t (name) VALUES ('b'); SELECT id, name, data, 1.5 AS real FROM t WHERE id > ?",
+        &[Param::Number(0.0)],
+    )?;
+
+    assert_eq!(inserted.rows_written, 1);
+    assert_eq!(rows.columns, ["id", "name", "data", "real"]);
+    assert_eq!(
+        rows.rows,
+        [
+            vec![
+                Value::Integer(1),
+                Value::Text("a".to_owned()),
+                Value::Blob(vec![1, 2]),
+                Value::Real(1.5)
+            ],
+            vec![
+                Value::Integer(2),
+                Value::Text("b".to_owned()),
+                Value::Null,
+                Value::Real(1.5)
+            ],
+        ]
+    );
+    assert_eq!(rows.rows_read, 2);
+    Ok(())
+}
+
+#[test]
+fn refuses_parameters_before_the_last_statement() -> TestResult {
+    let (_directory, connection) = connection()?;
+
+    let errors = [
+        (
+            run_query(&connection, "SELECT ?; SELECT 1", &[]).err(),
+            "When executing multiple SQL statements in a single call, only the last \
+             statement can have parameters.",
+        ),
+        (
+            run_query(&connection, "SELECT ?", &[]).err(),
+            "Wrong number of parameter bindings for SQL query.",
+        ),
+        (
+            run_query(&connection, "  -- nothing", &[]).err(),
+            "SQL code did not contain a statement.",
+        ),
+    ];
+
+    for (error, expected) in errors {
+        assert_eq!(error.as_deref(), Some(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn describes_errors_as_workerd_does() -> TestResult {
+    let (_directory, connection) = connection()?;
+    run_script(&connection, "CREATE TABLE t (id INTEGER PRIMARY KEY)")?;
+    run_query(&connection, "INSERT INTO t VALUES (1)", &[])?;
+
+    let errors = [
+        (
+            run_query(&connection, "SELECT * FROM missing", &[]).err(),
+            "no such table: missing: SQLITE_ERROR",
+        ),
+        (
+            run_query(&connection, "SELECT * FORM t", &[]).err(),
+            "near \"FORM\": syntax error at offset 9: SQLITE_ERROR",
+        ),
+        (
+            run_query(&connection, "INSERT INTO t VALUES (1)", &[]).err(),
+            "UNIQUE constraint failed: t.id: SQLITE_CONSTRAINT (extended: \
+             SQLITE_CONSTRAINT_PRIMARYKEY)",
+        ),
+        (
+            Some(describe("oops", -1, 99, 99)),
+            "oops: SQLITE_UNKNOWN_ERROR_CODE(99)",
+        ),
+    ];
+
+    for (error, expected) in errors {
+        assert_eq!(error.as_deref(), Some(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn runs_scripts_with_comments_between_statements() -> TestResult {
+    let (_directory, connection) = connection()?;
+
+    run_script(
+        &connection,
+        "-- setup\nCREATE TABLE t (x);\n/* seed */ INSERT INTO t VALUES (1);\n-- end",
+    )?;
+
+    let rows = run_query(&connection, "SELECT x FROM t", &[])?;
+    assert_eq!(
+        rows,
+        Output {
+            columns: vec!["x".to_owned()],
+            rows: vec![vec![Value::Integer(1)]],
+            rows_read: 1,
+            rows_written: 0,
+        }
     );
     Ok(())
 }

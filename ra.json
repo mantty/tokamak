@@ -1,0 +1,9 @@
+{
+  "cargo": {
+    "features": "all",
+    "targetDir": true,
+    "extraArgs": [
+      "--ignore-rust-version"
+    ]
+  }
+}

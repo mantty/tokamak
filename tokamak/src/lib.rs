@@ -10,38 +10,19 @@
 // resolve here as they do in crates that depend on it.
 extern crate self as tokamak;
 
-#[cfg(all(feature = "native", target_os = "android"))]
-mod android_jni;
-#[cfg(all(feature = "native", target_vendor = "apple"))]
-mod apple_ffi;
+pub mod native_protocol;
+mod package;
+pub mod typescript_types;
+mod worker;
+
 #[cfg(feature = "native")]
-mod assets;
-#[cfg(all(
-    feature = "native",
-    any(target_os = "android", target_vendor = "apple")
-))]
-mod bridge;
+mod compression;
 #[cfg(feature = "native")]
-mod cache;
+mod crypto;
 #[cfg(feature = "native")]
-mod cancellation;
+mod development;
 #[cfg(feature = "native")]
-mod cert_generation;
-#[cfg(feature = "native")]
-mod cert_validation;
-#[cfg(feature = "native")]
-mod certificates;
-mod compiler;
-#[cfg(feature = "native")]
-mod dev_proxy;
-#[cfg(feature = "native")]
-mod dev_socket;
-#[cfg(feature = "native")]
-mod dispatcher;
-#[cfg(feature = "native")]
-mod errors;
-#[cfg(feature = "native")]
-mod event_loop;
+mod embedding;
 #[cfg(feature = "native")]
 mod fs;
 #[cfg(feature = "native")]
@@ -49,132 +30,54 @@ mod gateway;
 #[cfg(feature = "native")]
 mod globals;
 #[cfg(feature = "native")]
-mod lifecycle_events;
+mod host_module;
 #[cfg(feature = "native")]
-mod linked;
-pub mod native_protocol;
+mod intl;
+#[cfg(feature = "native")]
+mod js_interop;
 #[cfg(feature = "native")]
 mod network;
-mod packaging;
 #[cfg(feature = "native")]
-mod plugin_calls;
-mod quickjs;
-#[cfg(all(test, feature = "native"))]
-mod runtime_contract_tests;
+mod plugins;
 #[cfg(feature = "native")]
-mod runtime_modules;
-#[cfg(feature = "native")]
-mod server;
+mod request_model;
 #[cfg(feature = "native")]
 mod services;
 #[cfg(feature = "native")]
+mod shell_interface;
+#[cfg(feature = "native")]
 mod storage;
-#[cfg(all(test, feature = "native"))]
-mod tests;
 #[cfg(feature = "native")]
-mod typed;
-#[cfg(feature = "native")]
-pub use server::{Config, DevProxyConfig, DevelopmentConfig, Runtime};
-#[cfg(feature = "native")]
-mod compat;
-mod env_vars;
-#[cfg(feature = "native")]
-mod readiness;
+mod sync;
 #[cfg(feature = "native")]
 mod tls;
-#[cfg(feature = "native")]
-mod transport;
-pub mod typescript;
-#[cfg(feature = "native")]
-mod worker_events;
-
-use thiserror::Error as Fail;
 
 #[cfg(feature = "native")]
-pub use certificates::{Certificates, Challenge, Decision};
-pub use env_vars::{
-    Backup, ServiceBinding, StorageBinding, WorkerEnvironment, store_id_problem,
-    write as write_worker_environment,
+pub use embedding::error::{Error, Result};
+#[cfg(feature = "native")]
+pub use embedding::server::{Config, DevelopmentConfig, Runtime};
+#[cfg(feature = "native")]
+pub use shell_interface::challenge::{Challenge, Decision};
+#[cfg(feature = "native")]
+pub use shell_interface::config::DevProxyConfig;
+#[cfg(feature = "native")]
+pub use shell_interface::event::Event;
+#[cfg(feature = "native")]
+pub use shell_interface::plugin_handler::{PluginHandler, PluginReply};
+#[cfg(feature = "native")]
+pub use tls::certificates::{Certificates, Error as CertificateError};
+
+pub use package::entry_points;
+pub use package::files::{
+    Error as BundleError, has_handler, read_asset_manifest, read_worker_manifest,
+    read_worker_module, write_asset_manifest, write_worker, write_worker_environment,
 };
-#[cfg(feature = "native")]
-pub use lifecycle_events::Event;
-pub use packaging::{
-    AssetManifest, Error as BundleError, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout,
-    WorkerManifest, has_handler, read_asset_manifest, read_worker_manifest, read_worker_module,
-    write_asset_manifest, write_worker,
+pub use package::format::{
+    AssetManifest, Backup, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout,
+    ServiceBinding, StorageBinding, WorkerEnvironment, WorkerManifest, store_id_problem,
 };
-#[cfg(feature = "native")]
-pub use plugin_calls::{PluginHandler, PluginReply};
-pub use quickjs::Error as QuickJsError;
-pub use quickjs::compile_module;
-
-/// The symbol the runtime's storage part exports its entry point as. An app
-/// links the part only when the binary holding the runtime exports this
-/// symbol.
-pub const STORAGE_ENTRY_POINT: &str = "tokamak_storage";
-
-/// The symbol the runtime's development part exports its entry point as. An
-/// app links the part, which [`Runtime::start_development`] needs, only when
-/// the binary holding the runtime exports this symbol.
-pub const DEVELOPMENT_ENTRY_POINT: &str = "tokamak_development";
-
-/// The header that marks the development app's dev WebSocket, which carries
-/// its events, so `tok dev`'s relay forwards it to the tokamak Vite plugin.
-pub const DEV_SOCKET_HEADER: &str = "x-tokamak-dev-socket";
-#[cfg(feature = "native")]
-pub(crate) const NATIVE_ROUTE_PREFIX: &str = "/_tokamak/";
-
-/// Runtime result type.
-pub type Result<T> = std::result::Result<T, Error>;
-
-/// Runtime failures.
-#[derive(Debug, Fail)]
-pub enum Error {
-    /// Operating-system IO failed.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    /// Certificate generation failed.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    Certificate(#[from] x509_cert::builder::Error),
-    /// A certificate did not encode or decode.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    CertificateEncoding(#[from] x509_cert::der::Error),
-    /// A certificate's private key did not encode or decode.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    CertificateKey(#[from] p256::pkcs8::Error),
-    /// The JavaScript runtime failed to start.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    QuickJs(#[from] QuickJsError),
-    /// The packaged app contents are invalid.
-    #[cfg(feature = "native")]
-    #[error(transparent)]
-    Bundle(#[from] BundleError),
-    /// Certificate state is held by a thread that stopped unexpectedly.
-    #[cfg(feature = "native")]
-    #[error("certificate state is unavailable")]
-    CertificatesUnavailable,
-    /// An event was not delivered to the Worker's listeners.
-    #[cfg(feature = "native")]
-    #[error("{0}")]
-    Event(String),
-    /// The app did not serve a path.
-    #[cfg(feature = "native")]
-    #[error("{0}")]
-    Fetch(String),
-}
-
-/// The guard of `mutex`, whose data stays usable after a panic poisoned it.
-#[cfg(feature = "native")]
-pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+pub use worker::quickjs::Error as QuickJsError;
+pub use worker::quickjs::compile_module;
 
 /// Return the URL a shell's `WebView` loads.
 #[must_use]

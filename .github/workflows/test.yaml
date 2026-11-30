@@ -259,7 +259,7 @@ jobs:
         run: cargo test -p tokamak-cli
 
       - name: Test the gateway
-        run: cargo test -p tokamak --features native --lib -- gateway::tests
+        run: cargo test -p tokamak --features native --lib -- gateway::server::tests
 
       - name: Select the newest Xcode
         run: |
@@ -323,7 +323,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo test -p windows-shell
           cargo test -p tokamak-cli
-          cargo test -p tokamak --features native --lib -- gateway::tests
+          cargo test -p tokamak --features native --lib -- gateway::server::tests
 
   validate:
     name: Validate

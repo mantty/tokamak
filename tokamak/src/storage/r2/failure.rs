@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use super::body::Algorithm;
+use super::checksum::Algorithm;
 
 /// A failed R2 operation.
 #[derive(Debug, PartialEq, Eq)]

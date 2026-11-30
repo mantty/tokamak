@@ -2,11 +2,10 @@ use std::fs;
 
 use serde_json::{Value, json};
 
+use super::body::Body;
 use super::multipart::UploadedPart;
-use super::{
-    Body, Checksum, Failure, GetRequest, ObjectMetadata, PutRequest, R2Bucket, R2Object, Read,
-};
-use crate::storage::{Location, Open};
+use super::{Checksum, Failure, GetRequest, ObjectMetadata, PutRequest, R2Bucket, R2Object, Read};
+use crate::storage::store::{Location, Open};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -178,7 +177,7 @@ fn writes_only_when_the_conditions_hold() -> TestResult {
 fn verifies_checksums_and_limits() -> TestResult {
     let (directory, bucket) = bucket()?;
     let sha1 = |value: &str| Checksum {
-        algorithm: super::body::Algorithm::Sha1,
+        algorithm: super::checksum::Algorithm::Sha1,
         value: value.to_owned(),
     };
     let good = body(
@@ -591,7 +590,7 @@ fn reports_failures_as_r2_does() {
     );
     assert_eq!(
         Failure::BadDigest {
-            algorithm: super::body::Algorithm::Md5,
+            algorithm: super::checksum::Algorithm::Md5,
             provided: "00".to_owned(),
             actual: "11".to_owned()
         }

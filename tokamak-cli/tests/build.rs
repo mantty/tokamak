@@ -1,11 +1,14 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::Command as ProcessCommand;
+use std::time::SystemTime;
 
 use assert_cmd::Command;
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
+use serde_json::Value;
 #[cfg(unix)]
 use tokamak::{
     HtmlHandling, ModuleType, NotFoundHandling, read_asset_manifest, read_worker_manifest,
@@ -54,7 +57,7 @@ fn write_worker_config(root: &Path, fields: &str) -> TestResult {
         "assets": { "directory": "../client", "binding": "ASSETS" },
         "no_bundle": true,
     });
-    let serde_json::Value::Object(fields) = serde_json::from_str(fields)? else {
+    let Value::Object(fields) = serde_json::from_str(fields)? else {
         return Err("Worker config fields must be an object".into());
     };
     config
@@ -72,7 +75,7 @@ fn write_worker_config(root: &Path, fields: &str) -> TestResult {
 /// where the earlier build left the report and to `vite-report.json`, which
 /// the stand-in build and development commands report.
 fn configure(root: &Path, config: &str) -> TestResult {
-    let config = serde_json::from_str::<serde_json::Value>(config)?;
+    let config = serde_json::from_str::<Value>(config)?;
     let report = serde_json::json!({ "root": root, "config": config }).to_string();
     fs::write(root.join("vite-report.json"), &report)?;
     fs::create_dir_all(root.join("build/.tokamak/vite"))?;
@@ -182,10 +185,8 @@ fn test_manifest(target: Target, tokamak_version: &str) -> TestResult<PlatformPa
             include_str!("../../platforms/apple/build/plugin-keys.json"),
         ),
     };
-    let mut namespaces: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeMap<String, PackVariable>,
-    > = serde_json::from_str(declarations)?;
+    let mut namespaces: BTreeMap<String, BTreeMap<String, PackVariable>> =
+        serde_json::from_str(declarations)?;
     let mut variables = namespaces
         .remove(target.platform().namespace())
         .ok_or("the pack does not declare its namespace")?;
@@ -352,7 +353,7 @@ fn assert_missing(path: &Path) {
 }
 
 #[cfg(unix)]
-fn read_json(path: &Path) -> TestResult<serde_json::Value> {
+fn read_json(path: &Path) -> TestResult<Value> {
     Ok(serde_json::from_str(&fs::read_to_string(path)?)?)
 }
 
@@ -704,7 +705,7 @@ fn checks_every_platform_s_plugin_sections_before_any_platform_builds() -> TestR
     create_platform_pack(&packs.join("android-arm64"), "android-arm64")?;
     create_platform_pack(&packs.join("ios-arm64"), "ios-arm64")?;
     let plugin_manifest = install_android_plugin(&project)?.join("tokamak-plugin.json");
-    let mut plugin: serde_json::Value = serde_json::from_slice(&fs::read(&plugin_manifest)?)?;
+    let mut plugin: Value = serde_json::from_slice(&fs::read(&plugin_manifest)?)?;
     plugin["platforms"]["ios"] = serde_json::json!({ "class": "Alerts", "frameworks": ["UIKit"] });
     fs::write(&plugin_manifest, plugin.to_string())?;
 
@@ -824,7 +825,7 @@ fn packages_worker_vars_as_a_normalized_manifest() -> TestResult {
         .assert()
         .success();
 
-    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(
+    let manifest: Value = serde_json::from_slice(&fs::read(
         project.join("build/macos/demo-app.app/app/worker-environment.json"),
     )?)?;
     assert_eq!(manifest["vars"]["TEXT"], "value");
@@ -904,12 +905,8 @@ fn packages_both_workers_with_their_own_bindings_and_migrations() -> TestResult 
     assert_eq!(manifest.entry, "index.js");
     assert_eq!(manifest.handlers, Some(["_onStart".to_owned()].into()));
     assert_eq!(read_worker_manifest(&main)?.handlers, None);
-    let assert_environment = |layout: &PackageLayout,
-                              vars: serde_json::Value,
-                              services: serde_json::Value|
-     -> TestResult {
-        let environment: serde_json::Value =
-            serde_json::from_slice(&fs::read(layout.worker_environment())?)?;
+    let assert_environment = |layout: &PackageLayout, vars: Value, services: Value| -> TestResult {
+        let environment: Value = serde_json::from_slice(&fs::read(layout.worker_environment())?)?;
         let worker = layout.root().display();
         assert_eq!(environment["vars"], vars, "vars of {worker}");
         assert_eq!(environment["services"], services, "services of {worker}");
@@ -930,8 +927,7 @@ fn packages_both_workers_with_their_own_bindings_and_migrations() -> TestResult 
             "MAIN": { "service": "main", "entrypoint": "default" }
         }),
     )?;
-    let environment: serde_json::Value =
-        serde_json::from_slice(&fs::read(native.worker_environment())?)?;
+    let environment: Value = serde_json::from_slice(&fs::read(native.worker_environment())?)?;
     assert_eq!(environment["storage"][0]["backup"], "excluded");
     assert_texts(&[
         (
@@ -992,15 +988,14 @@ fn caches_worker_bundles_independently_and_refreshes_native_environment() -> Tes
     let main_time = worker_compiled_at(&build_dir, "main")?;
     let native_time = worker_compiled_at(&build_dir, "tokamak")?;
     let config_path = project.join("dist/device/wrangler.json");
-    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
     config["vars"]["ROLE"] = "updated".into();
     fs::write(&config_path, serde_json::to_vec(&config)?)?;
     build()?;
     assert_worker_reused(&build_dir, "main", main_time)?;
     assert_worker_reused(&build_dir, "tokamak", native_time)?;
     let app = PackageLayout::new(project.join("build/macos/demo-app.app/app"));
-    let env: serde_json::Value =
-        serde_json::from_slice(&fs::read(app.tokamak_worker().worker_environment())?)?;
+    let env: Value = serde_json::from_slice(&fs::read(app.tokamak_worker().worker_environment())?)?;
     assert_eq!(env["vars"]["ROLE"], "updated");
 
     let source = "export default { value: 2 }; export class Location {};";
@@ -1020,13 +1015,13 @@ fn packages_each_generated_configuration_without_recompiling_unchanged_modules()
     let (_temporary, project, pack) = create_windows_inputs()?;
     let build_dir = project.join(".cache/tokamak");
     let app = build_dir.join("windows/demo-app/app");
-    let packaged_vars = |vars: &str| -> TestResult<serde_json::Value> {
+    let packaged_vars = |vars: &str| -> TestResult<Value> {
         write_worker_config(&project, &format!(r#"{{ "vars": {vars} }}"#))?;
         project_build_command("windows", &project, &pack)?
             .args(["--build-dir", ".cache/tokamak"])
             .assert()
             .success();
-        let environment: serde_json::Value =
+        let environment: Value =
             serde_json::from_slice(&fs::read(app.join("worker-environment.json"))?)?;
         Ok(environment["vars"].clone())
     };
@@ -1051,29 +1046,21 @@ fn packages_each_generated_configuration_without_recompiling_unchanged_modules()
 }
 
 /// When the Worker `worker` of the build in `build_dir` was last compiled.
-fn worker_compiled_at(build_dir: &Path, worker: &str) -> TestResult<std::time::SystemTime> {
+fn worker_compiled_at(build_dir: &Path, worker: &str) -> TestResult<SystemTime> {
     let compiled = PackageLayout::new(build_dir.join(format!(".tokamak/worker/{worker}/compiled")));
     Ok(fs::metadata(compiled.worker_manifest())?.modified()?)
 }
 
 /// Assert that the build in `build_dir` reused the Worker `worker` it compiled at `compiled`.
 #[track_caller]
-fn assert_worker_reused(
-    build_dir: &Path,
-    worker: &str,
-    compiled: std::time::SystemTime,
-) -> TestResult {
+fn assert_worker_reused(build_dir: &Path, worker: &str, compiled: SystemTime) -> TestResult {
     assert_eq!(worker_compiled_at(build_dir, worker)?, compiled);
     Ok(())
 }
 
 /// Assert that the build in `build_dir` compiled the Worker `worker` again since `compiled`.
 #[track_caller]
-fn assert_worker_recompiled(
-    build_dir: &Path,
-    worker: &str,
-    compiled: std::time::SystemTime,
-) -> TestResult {
+fn assert_worker_recompiled(build_dir: &Path, worker: &str, compiled: SystemTime) -> TestResult {
     assert_ne!(worker_compiled_at(build_dir, worker)?, compiled);
     Ok(())
 }
@@ -1390,8 +1377,7 @@ fn builds_windows_app_with_its_runtime_files() -> TestResult {
     assert_file(&bundle.join("demo-app.exe"));
     assert_missing(&bundle.join("tokamak-runtime.dll"));
     assert_file(&bundle.join("app/worker-manifest.json"));
-    let config: serde_json::Value =
-        serde_json::from_slice(&fs::read(bundle.join("tokamak.json"))?)?;
+    let config: Value = serde_json::from_slice(&fs::read(bundle.join("tokamak.json"))?)?;
     assert_eq!(
         config,
         serde_json::json!({
@@ -1465,8 +1451,18 @@ fn links_only_the_runtime_parts_the_windows_app_declares() -> TestResult {
         ))
     };
     // SQLite writes this header into every database.
-    let storage = || linked(tokamak::STORAGE_ENTRY_POINT, "SQLite format 3");
-    let development = || linked(tokamak::DEVELOPMENT_ENTRY_POINT, tokamak::DEV_SOCKET_HEADER);
+    let storage = || {
+        linked(
+            tokamak::entry_points::STORAGE_ENTRY_POINT,
+            "SQLite format 3",
+        )
+    };
+    let development = || {
+        linked(
+            tokamak::entry_points::DEVELOPMENT_ENTRY_POINT,
+            tokamak::native_protocol::DEV_SOCKET_HEADER,
+        )
+    };
 
     build()?;
     assert_eq!(storage()?, (false, false));
@@ -1492,8 +1488,7 @@ fn builds_with_a_configured_display_name() -> TestResult {
 
     let bundle = project.join("build/windows/my-app-pro");
     assert_file(&bundle.join("my-app-pro.exe"));
-    let config: serde_json::Value =
-        serde_json::from_slice(&fs::read(bundle.join("tokamak.json"))?)?;
+    let config: Value = serde_json::from_slice(&fs::read(bundle.join("tokamak.json"))?)?;
     for (key, value) in [
         ("name", "My App Pro"),
         ("slug", "my-app-pro"),
@@ -1758,7 +1753,7 @@ fn dev_links_the_development_part() -> TestResult {
         .failure()
         .stderr(contains(format!(
             "exporting [{}]",
-            tokamak::DEVELOPMENT_ENTRY_POINT
+            tokamak::entry_points::DEVELOPMENT_ENTRY_POINT
         )));
     Ok(())
 }

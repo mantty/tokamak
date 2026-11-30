@@ -1,4 +1,5 @@
-//! In-memory nodes and character devices for the virtual filesystem.
+//! The virtual filesystem's tree of nodes: files, directories and symbolic
+//! links.
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -6,18 +7,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use indexmap::IndexMap;
 use indexmap::map::Entry;
 
-use super::path::{checked_size, decoded_name, read_bytes, read_memory, write_memory};
-use super::{Bundle, DirectoryEntry, Error, ErrorKind, NodeType, Result, Stat};
-use crate::lock;
-
-#[derive(Clone)]
-pub(super) struct OpenFile {
-    pub(super) node: Node,
-    pub(super) position: u64,
-    pub(super) read: bool,
-    pub(super) write: bool,
-    pub(super) append: bool,
-}
+use super::error::{Error, ErrorKind, Result};
+use super::file::FileNode;
+use super::path::decoded_name;
+use super::types::{Bundle, DirectoryEntry, NodeType, Stat};
+use crate::sync::mutex::lock;
 
 #[derive(Clone)]
 pub(super) enum Node {
@@ -28,6 +22,18 @@ pub(super) enum Node {
 }
 
 impl Node {
+    /// The node at `relative` in `bundle`, or `None` when nothing exists there.
+    fn bundled(bundle: &Bundle, relative: PathBuf) -> Result<Option<Self>> {
+        let bundle = bundle.clone();
+        Ok(bundle.kind(&relative)?.map(|kind| {
+            if kind == NodeType::Directory {
+                Self::Directory(Directory::Bundle { bundle, relative })
+            } else {
+                Self::File(FileNode::Bundle { bundle, relative })
+            }
+        }))
+    }
+
     pub(super) fn kind(&self) -> NodeType {
         match self {
             Self::File(_) => NodeType::File,
@@ -80,31 +86,12 @@ impl Node {
         }
     }
 
-    pub(super) fn read_all(&self) -> Result<Vec<u8>> {
-        let file = self.file()?;
-        let size = file.size()?;
-        let length = usize::try_from(size).map_err(|_| Error::new(ErrorKind::FileTooLarge))?;
-        file.read(0, length)
-    }
-
-    pub(super) fn read(&self, offset: u64, length: usize) -> Result<Vec<u8>> {
-        self.file()?.read(offset, length)
-    }
-
-    pub(super) fn write(&self, offset: u64, data: &[u8], append: bool) -> Result<usize> {
-        self.file()?.write(offset, data, append)
-    }
-
     pub(super) fn is_device(&self) -> bool {
-        matches!(self, Self::File(FileNode::Device(_)))
+        matches!(self, Self::File(file) if file.is_device())
     }
 
     pub(super) fn size(&self) -> Result<u64> {
         Ok(self.stat()?.size)
-    }
-
-    pub(super) fn resize(&self, size: u64) -> Result<()> {
-        self.file()?.resize(size)
     }
 }
 
@@ -127,18 +114,32 @@ pub(super) enum Directory {
 }
 
 impl Directory {
+    /// The root of a filesystem: the read-only `bundle`, a fresh `/tmp` and
+    /// the devices.
+    pub(super) fn root(bundle: Bundle) -> Self {
+        let entries = [
+            ("bundle", Self::bundle(bundle, PathBuf::new())),
+            ("tmp", Self::memory()),
+            ("dev", shared_devices()),
+        ];
+        let entries = entries
+            .into_iter()
+            .map(|(name, directory)| (name.to_owned(), Node::Directory(directory)));
+        Self::with_entries(false, entries.collect())
+    }
+
     pub(super) fn memory() -> Self {
         Self::with_entries(true, IndexMap::new())
     }
 
-    pub(super) fn with_entries(writable: bool, entries: IndexMap<String, Node>) -> Self {
+    fn with_entries(writable: bool, entries: IndexMap<String, Node>) -> Self {
         Self::Memory {
             entries: Arc::new(Mutex::new(entries)),
             writable,
         }
     }
 
-    pub(super) fn bundle(bundle: Bundle, relative: PathBuf) -> Self {
+    fn bundle(bundle: Bundle, relative: PathBuf) -> Self {
         Self::Bundle { bundle, relative }
     }
 
@@ -148,7 +149,7 @@ impl Directory {
             Self::Memory { entries, .. } => Ok(lock(entries).get(name).cloned()),
             Self::Static { entries } => Ok(entries.get(name).cloned()),
             Self::Bundle { bundle, relative } => match decoded_name(name) {
-                Some(name) => bundle.node(&relative.join(name)),
+                Some(name) => Node::bundled(bundle, relative.join(name)),
                 None => Ok(None),
             },
         }
@@ -229,146 +230,12 @@ pub(super) fn directory_entry((name, node): (&String, &Node)) -> DirectoryEntry 
     }
 }
 
-#[derive(Clone)]
-pub(super) enum FileNode {
-    Memory(Arc<Mutex<Vec<u8>>>),
-    Bundle { bundle: Bundle, relative: PathBuf },
-    Device(Device),
-}
-
-impl FileNode {
-    pub(super) fn memory() -> Self {
-        Self::Memory(Arc::new(Mutex::new(Vec::new())))
-    }
-
-    pub(super) fn stat(&self) -> Result<Stat> {
-        let size = match self {
-            Self::Memory(data) => lock(data).len() as u64,
-            Self::Bundle { bundle, relative } => bundle.metadata(relative)?.len(),
-            Self::Device(_) => 0,
-        };
-        Ok(Stat {
-            kind: NodeType::File,
-            size,
-            writable: self.writable(),
-            device: self.is_device(),
-        })
-    }
-
-    pub(super) fn size(&self) -> Result<u64> {
-        Ok(self.stat()?.size)
-    }
-
-    /// Whether `self` and `other` are one file, as hard links are.
-    pub(super) fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Memory(data), Self::Memory(other)) => Arc::ptr_eq(data, other),
-            (
-                Self::Bundle { relative, .. },
-                Self::Bundle {
-                    relative: other, ..
-                },
-            ) => relative == other,
-            (Self::Device(device), Self::Device(other)) => device == other,
-            _ => false,
-        }
-    }
-
-    /// An independent in-memory copy of this file, which `path` names in
-    /// errors. A device copies as an empty file.
-    pub(super) fn copied(&self) -> Result<Self> {
-        let bytes = match self {
-            Self::Device(_) => Vec::new(),
-            _ => self.read(0, checked_size(self.size()?)?)?,
-        };
-        Ok(Self::Memory(Arc::new(Mutex::new(bytes))))
-    }
-
-    pub(super) fn writable(&self) -> bool {
-        !matches!(self, Self::Bundle { .. })
-    }
-
-    pub(super) fn is_device(&self) -> bool {
-        matches!(self, Self::Device(_))
-    }
-
-    pub(super) fn read(&self, offset: u64, length: usize) -> Result<Vec<u8>> {
-        match self {
-            Self::Memory(data) => Ok(read_memory(data, offset, length)),
-            Self::Bundle { bundle, relative } => {
-                let data = bundle.read(relative)?;
-                Ok(read_bytes(&data, offset, length))
-            }
-            Self::Device(device) => device.read(length),
-        }
-    }
-
-    pub(super) fn write(&self, offset: u64, data: &[u8], append: bool) -> Result<usize> {
-        match self {
-            Self::Memory(bytes) => write_memory(bytes, offset, data, append),
-            Self::Bundle { .. } => Err(Error::new(ErrorKind::NotPermitted)),
-            Self::Device(device) => device.write(data),
-        }
-    }
-
-    pub(super) fn resize(&self, size: u64) -> Result<()> {
-        match self {
-            Self::Memory(data) => {
-                let size = checked_size(size)?;
-                lock(data).resize(size, 0);
-                Ok(())
-            }
-            Self::Device(Device::Null | Device::Zero) => Ok(()),
-            Self::Bundle { .. } | Self::Device(Device::Full | Device::Random) => {
-                Err(Error::new(ErrorKind::NotPermitted))
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Device {
-    Null,
-    Zero,
-    Full,
-    Random,
-}
-
-impl Device {
-    pub(super) fn read(self, length: usize) -> Result<Vec<u8>> {
-        match self {
-            Self::Null => Ok(Vec::new()),
-            Self::Zero | Self::Full => Ok(vec![0; length]),
-            Self::Random => {
-                let mut data = vec![0; length];
-                getrandom::fill(&mut data)
-                    .map_err(|error| Error::with_message(ErrorKind::Entropy, error.to_string()))?;
-                Ok(data)
-            }
-        }
-    }
-
-    pub(super) fn write(self, data: &[u8]) -> Result<usize> {
-        match self {
-            Self::Null | Self::Zero => Ok(data.len()),
-            Self::Full => Err(Error::new(ErrorKind::NoSpace)),
-            Self::Random => Err(Error::new(ErrorKind::NotPermitted)),
-        }
-    }
-}
-
-pub(super) fn shared_devices() -> Directory {
+fn shared_devices() -> Directory {
     static DEVICES: LazyLock<Directory> = LazyLock::new(|| Directory::Static {
         entries: Arc::new(
-            [
-                ("null", Device::Null),
-                ("zero", Device::Zero),
-                ("full", Device::Full),
-                ("random", Device::Random),
-            ]
-            .into_iter()
-            .map(|(name, device)| (name.to_owned(), Node::File(FileNode::Device(device))))
-            .collect(),
+            FileNode::devices()
+                .map(|(name, file)| (name.to_owned(), Node::File(file)))
+                .collect(),
         ),
     });
     DEVICES.clone()

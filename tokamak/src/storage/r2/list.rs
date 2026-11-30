@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use tokamak_macros::JsType;
 
 use super::super::keys::{cursor, cursor_key, prefix_end};
-use super::{Failure, R2Bucket, R2Object, object_columns};
-use crate::lock;
+use super::bucket::R2Bucket;
+use super::failure::Failure;
+use super::object::{R2Object, object_columns};
+use crate::sync::mutex::lock;
 
 /// Objects from a key onwards, in key order.
 const OBJECTS_FROM: &str = concat!(

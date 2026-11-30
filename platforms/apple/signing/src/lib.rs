@@ -3,20 +3,32 @@
 
 //! Apple platform-pack plist generation and signing asset discovery.
 
-mod entitlements;
 mod info_plist;
 mod privacy_manifest;
 mod splash;
-#[cfg(target_os = "macos")]
-use info_plist::configured_file;
+
+use std::env;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use anyhow::{Context, Result, bail};
 pub use info_plist::write_info_plist;
+use plist::{Dictionary, Value};
 pub use privacy_manifest::write_privacy_manifest;
 pub use splash::Splash;
 
+use crate::info_plist::{configured_file, overlay_dictionary, read_dictionary};
+
+#[cfg(any(target_os = "macos", test))]
+use plist::Value as PlistValue;
+#[cfg(target_os = "macos")]
+use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "macos", test))]
+use sha1::{Digest as Sha1Digest, Sha1};
+#[cfg(any(target_os = "macos", test))]
+use sha2::{Digest as Sha2Digest, Sha256};
 #[cfg(target_os = "macos")]
 use std::collections::BTreeMap;
-#[cfg(target_os = "macos")]
-use std::env;
 #[cfg(target_os = "macos")]
 use std::fmt::Write as _;
 #[cfg(target_os = "macos")]
@@ -25,159 +37,18 @@ use std::fs;
 use std::io::Cursor;
 #[cfg(target_os = "macos")]
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
 #[cfg(any(target_os = "macos", test))]
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
-use std::process::{Command, Output};
 #[cfg(any(target_os = "macos", test))]
 use std::time::SystemTime;
-
-use anyhow::{Context, Result, bail};
-#[cfg(any(target_os = "macos", test))]
-use plist::{Dictionary, Value as PlistValue};
-#[cfg(target_os = "macos")]
-use serde::{Deserialize, Serialize};
-#[cfg(any(target_os = "macos", test))]
-use sha1::{Digest as Sha1Digest, Sha1};
-#[cfg(any(target_os = "macos", test))]
-use sha2::{Digest as Sha2Digest, Sha256};
 /// A signing identity and provisioning profile selected for an app.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Selection {
     identity: String,
     profile: PathBuf,
-}
-
-/// An Apple platform that apps are provisioned for.
-#[cfg(any(target_os = "macos", test))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Platform {
-    Ios,
-    Macos,
-}
-
-#[cfg(any(target_os = "macos", test))]
-impl Platform {
-    const fn application_identifier_key(self) -> &'static str {
-        match self {
-            Self::Ios => "application-identifier",
-            Self::Macos => "com.apple.application-identifier",
-        }
-    }
-
-    /// Whether a profile's `Platform` entry names this platform.
-    fn is_named(self, profile_platform: &str) -> bool {
-        match self {
-            Self::Ios => matches!(profile_platform, "iOS" | "iPhoneOS"),
-            Self::Macos => matches!(profile_platform, "OSX" | "macOS"),
-        }
-    }
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Ios => "iOS",
-            Self::Macos => "macOS",
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    const fn profile_extension(self) -> &'static str {
-        match self {
-            Self::Ios => "mobileprovision",
-            Self::Macos => "provisionprofile",
-        }
-    }
-
-    /// The provisioning profile's path inside a signed bundle.
-    #[cfg(target_os = "macos")]
-    const fn embedded_profile(self) -> &'static str {
-        match self {
-            Self::Ios => "embedded.mobileprovision",
-            Self::Macos => "Contents/embedded.provisionprofile",
-        }
-    }
-
-    /// The directory of the frameworks a bundle embeds.
-    #[cfg(target_os = "macos")]
-    const fn frameworks(self) -> &'static str {
-        match self {
-            Self::Ios => "Frameworks",
-            Self::Macos => "Contents/Frameworks",
-        }
-    }
-
-    /// The stem of the selection cache file and the saved-profile directory.
-    #[cfg(target_os = "macos")]
-    const fn cache_name(self) -> &'static str {
-        match self {
-            Self::Ios => "ios-signing",
-            Self::Macos => "macos-signing",
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    const fn sdk(self) -> &'static str {
-        match self {
-            Self::Ios => "iphoneos",
-            Self::Macos => "macosx",
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    const fn probe_project(self) -> &'static str {
-        match self {
-            Self::Ios => IOS_SIGNING_PROBE_PROJECT,
-            Self::Macos => MACOS_SIGNING_PROBE_PROJECT,
-        }
-    }
-
-    /// Entitlements that make Xcode provision a profile for the probe.
-    #[cfg(target_os = "macos")]
-    const fn probe_entitlements(self) -> &'static str {
-        match self {
-            Self::Ios => IOS_SIGNING_PROBE_ENTITLEMENTS,
-            Self::Macos => MACOS_SIGNING_PROBE_ENTITLEMENTS,
-        }
-    }
-
-    /// The environment variable naming the app's entitlements file.
-    #[cfg(target_os = "macos")]
-    const fn entitlements_variable(self) -> &'static str {
-        match self {
-            Self::Ios => "TOKAMAK_IOS_ENTITLEMENTS",
-            Self::Macos => "TOKAMAK_MACOS_ENTITLEMENTS",
-        }
-    }
-
-    /// The setting naming the app's entitlements file.
-    #[cfg(target_os = "macos")]
-    const fn entitlements_setting(self) -> &'static str {
-        match self {
-            Self::Ios => "ios.entitlements",
-            Self::Macos => "macos.entitlements",
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn probe_destination(self, device_id: Option<&str>) -> String {
-        match (self, device_id) {
-            (Self::Ios, Some(device_id)) => format!("id={device_id}"),
-            (Self::Ios, None) => "generic/platform=iOS".to_owned(),
-            (Self::Macos, _) => "platform=macOS".to_owned(),
-        }
-    }
-
-    /// The probe application's path inside Xcode's derived data.
-    #[cfg(target_os = "macos")]
-    const fn probe_product(self) -> &'static str {
-        match self {
-            Self::Ios => "Build/Products/Debug-iphoneos/TokamakSigningProbe.app",
-            Self::Macos => "Build/Products/Debug/TokamakSigningProbe.app",
-        }
-    }
 }
 
 /// The app, device, team, and entitlements a signing selection is made for.
@@ -223,7 +94,7 @@ pub fn sign_ios_bundle(
 ) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let declared = entitlements::declared(Platform::Ios.entitlements_variable())?;
+        let declared = declared(Platform::Ios.entitlements_variable())?;
         let selection = resolve_ios(project, bundle_id, device_id, declared.as_ref())?;
         sign_bundle(
             Platform::Ios,
@@ -252,7 +123,7 @@ pub fn sign_ios_bundle(
 pub fn sign_macos_bundle(project: &Path, bundle: &Path, bundle_id: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let declared = entitlements::declared(Platform::Macos.entitlements_variable())?;
+        let declared = declared(Platform::Macos.entitlements_variable())?;
         let environment_team = env::var("TOKAMAK_MACOS_TEAM_ID").ok();
         match configured_team_id("TOKAMAK_MACOS_TEAM_ID", environment_team.as_deref())? {
             Some(team_id) => {
@@ -403,7 +274,7 @@ struct Profile {
 impl Profile {
     /// The first declared entitlement this profile does not permit.
     fn unpermitted<'a>(&self, declared: Option<&'a Dictionary>) -> Option<&'a str> {
-        declared.and_then(|declared| entitlements::unpermitted(&self.entitlements, declared))
+        declared.and_then(|declared| unpermitted(&self.entitlements, declared))
     }
 
     fn matches(&self, bundle_id: &str, device_id: Option<&str>, identity: &Identity) -> bool {
@@ -443,16 +314,6 @@ struct Candidate {
 }
 
 #[cfg(target_os = "macos")]
-const IOS_SIGNING_PROBE_PROJECT: &str = include_str!("../resources/ios-signing-probe.pbxproj");
-#[cfg(target_os = "macos")]
-const MACOS_SIGNING_PROBE_PROJECT: &str = include_str!("../resources/macos-signing-probe.pbxproj");
-#[cfg(target_os = "macos")]
-const IOS_SIGNING_PROBE_ENTITLEMENTS: &str =
-    include_str!("../resources/ios-signing-probe.entitlements");
-#[cfg(target_os = "macos")]
-const MACOS_SIGNING_PROBE_ENTITLEMENTS: &str =
-    include_str!("../resources/macos-signing-probe.entitlements");
-#[cfg(target_os = "macos")]
 const SIGNING_PROBE_SCHEME: &str = include_str!("../resources/signing-probe.xcscheme");
 #[cfg(target_os = "macos")]
 const SIGNING_PROBE_SOURCE: &str = "int main(void) { return 0; }\n";
@@ -477,8 +338,8 @@ struct CachedSelection {
 /// Returns an error when the app's entitlements file cannot be read or the
 /// output cannot be written.
 pub fn write_simulator_entitlements(identifier: &str, output: &Path) -> Result<()> {
-    let declared = entitlements::declared("TOKAMAK_IOS_ENTITLEMENTS")?;
-    plist::Value::Dictionary(entitlements::for_simulator(identifier, declared.as_ref()))
+    let declared = declared("TOKAMAK_IOS_ENTITLEMENTS")?;
+    plist::Value::Dictionary(for_simulator(identifier, declared.as_ref()))
         .to_file_xml(output)
         .with_context(|| format!("write simulator entitlements {}", output.display()))
 }
@@ -657,8 +518,7 @@ fn sign_bundle(
         .and_then(|root| root.get("Entitlements"))
         .and_then(PlistValue::as_dictionary)
         .context("provisioning profile entitlements are missing")?;
-    if let Some(key) = declared.and_then(|declared| entitlements::unpermitted(permitted, declared))
-    {
+    if let Some(key) = declared.and_then(|declared| unpermitted(permitted, declared)) {
         bail!(
             "the provisioning profile {} does not permit the entitlement '{key}' declared in {}",
             selection.profile.display(),
@@ -675,7 +535,7 @@ fn sign_bundle(
         platform,
         bundle,
         &selection.identity,
-        &entitlements::for_signing(permitted, platform, &application_identifier, declared),
+        &for_signing(permitted, platform, &application_identifier, declared),
     )
     .with_context(|| format!("sign {name} application bundle"))
 }
@@ -685,7 +545,7 @@ fn sign_bundle(
 #[cfg(target_os = "macos")]
 fn sign_ad_hoc(bundle: &Path, declared: Option<&Dictionary>) -> Result<()> {
     let declared = declared.cloned().unwrap_or_default();
-    if let Some(key) = entitlements::first_requiring_profile(&declared) {
+    if let Some(key) = first_requiring_profile(&declared) {
         bail!(
             "macos.entitlements declares '{key}', which needs a provisioning profile; set macos.team-id to sign with one"
         );
@@ -1534,6 +1394,260 @@ fn choose_candidate(platform: Platform, candidates: &[Candidate]) -> Result<Cand
     }
 }
 
+// App-declared entitlements and how they combine with a profile's.
+
+/// Entitlements signed with the profile's value, so one declaration serves
+/// development and distribution profiles.
+#[cfg(any(target_os = "macos", test))]
+const PROFILE_VALUED: [&str; 2] = ["aps-environment", "com.apple.developer.aps-environment"];
+
+/// The app's entitlements file, named by `variable`, when it is set.
+///
+/// # Errors
+///
+/// Returns an error when the file is missing or is not a plist with a
+/// dictionary root.
+pub(crate) fn declared(variable: &str) -> Result<Option<Dictionary>> {
+    env::var_os(variable)
+        .map(|value| read_dictionary(&configured_file(variable, value)?))
+        .transpose()
+}
+
+/// The first declared entitlement the profile's entitlements do not permit.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn unpermitted<'a>(profile: &Dictionary, declared: &'a Dictionary) -> Option<&'a str> {
+    declared
+        .iter()
+        .find(|(key, value)| match profile.get(key.as_str()) {
+            None => true,
+            Some(_) if PROFILE_VALUED.contains(&key.as_str()) => false,
+            Some(allowed) => !permits(allowed, value),
+        })
+        .map(|(key, _)| key.as_str())
+}
+
+/// Whether a profile's `allowed` value covers a `declared` value: the same
+/// value, `*`, or a prefix wildcard such as `TEAMID.*`.
+#[cfg(any(target_os = "macos", test))]
+fn permits(allowed: &Value, declared: &Value) -> bool {
+    match (allowed, declared) {
+        (Value::String(allowed), Value::String(declared)) => {
+            allowed == declared
+                || allowed
+                    .strip_suffix('*')
+                    .is_some_and(|prefix| declared.starts_with(prefix))
+        }
+        (_, Value::Array(declared)) => declared.iter().all(|value| permits(allowed, value)),
+        (Value::Array(allowed), declared) => allowed.iter().any(|value| permits(value, declared)),
+        (allowed, declared) => allowed == declared,
+    }
+}
+
+/// The profile's entitlements overlaid with the declared ones, keeping the
+/// profile's value for profile-valued entitlements. The application identifier
+/// is the app's own, not the profile's pattern, and is the only keychain group
+/// unless groups are declared; the profile's `TEAMID.*` group is shared by
+/// every app of the team.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn for_signing(
+    profile: &Dictionary,
+    platform: Platform,
+    application_identifier: &str,
+    declared: Option<&Dictionary>,
+) -> Dictionary {
+    let mut entitlements = profile.clone();
+    let identifier = Value::String(application_identifier.to_owned());
+    if entitlements.contains_key("keychain-access-groups") {
+        entitlements.insert(
+            "keychain-access-groups".to_owned(),
+            Value::Array(vec![identifier.clone()]),
+        );
+    }
+    entitlements.insert(platform.application_identifier_key().to_owned(), identifier);
+    if let Some(declared) = declared {
+        overlay_dictionary(&mut entitlements, declared.clone());
+        for key in PROFILE_VALUED {
+            if let Some(value) = profile.get(key) {
+                entitlements.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+    entitlements
+}
+
+/// The entitlements a simulator build embeds in its executable: the app's
+/// identifier and keychain group, overlaid with the declared entitlements.
+pub(crate) fn for_simulator(identifier: &str, declared: Option<&Dictionary>) -> Dictionary {
+    let mut entitlements = Dictionary::new();
+    entitlements.insert(
+        "application-identifier".to_owned(),
+        Value::String(identifier.to_owned()),
+    );
+    entitlements.insert(
+        "keychain-access-groups".to_owned(),
+        Value::Array(vec![Value::String(identifier.to_owned())]),
+    );
+    if let Some(declared) = declared {
+        overlay_dictionary(&mut entitlements, declared.clone());
+    }
+    entitlements
+}
+
+/// The first declared entitlement that only a provisioning profile can
+/// authorise, which an ad-hoc signature cannot carry.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn first_requiring_profile(declared: &Dictionary) -> Option<&str> {
+    declared.keys().map(String::as_str).find(|key| {
+        key.starts_with("com.apple.developer.")
+            || matches!(
+                *key,
+                "aps-environment" | "com.apple.application-identifier" | "keychain-access-groups"
+            )
+    })
+}
+
+// The Apple platforms an app is signed for.
+
+#[cfg(target_os = "macos")]
+const IOS_SIGNING_PROBE_PROJECT: &str = include_str!("../resources/ios-signing-probe.pbxproj");
+#[cfg(target_os = "macos")]
+const MACOS_SIGNING_PROBE_PROJECT: &str = include_str!("../resources/macos-signing-probe.pbxproj");
+#[cfg(target_os = "macos")]
+const IOS_SIGNING_PROBE_ENTITLEMENTS: &str =
+    include_str!("../resources/ios-signing-probe.entitlements");
+#[cfg(target_os = "macos")]
+const MACOS_SIGNING_PROBE_ENTITLEMENTS: &str =
+    include_str!("../resources/macos-signing-probe.entitlements");
+
+/// An Apple platform that apps are provisioned for.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Platform {
+    Ios,
+    Macos,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Platform {
+    pub(crate) const fn application_identifier_key(self) -> &'static str {
+        match self {
+            Self::Ios => "application-identifier",
+            Self::Macos => "com.apple.application-identifier",
+        }
+    }
+
+    /// Whether a profile's `Platform` entry names this platform.
+    pub(crate) fn is_named(self, profile_platform: &str) -> bool {
+        match self {
+            Self::Ios => matches!(profile_platform, "iOS" | "iPhoneOS"),
+            Self::Macos => matches!(profile_platform, "OSX" | "macOS"),
+        }
+    }
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Ios => "iOS",
+            Self::Macos => "macOS",
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn profile_extension(self) -> &'static str {
+        match self {
+            Self::Ios => "mobileprovision",
+            Self::Macos => "provisionprofile",
+        }
+    }
+
+    /// The provisioning profile's path inside a signed bundle.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn embedded_profile(self) -> &'static str {
+        match self {
+            Self::Ios => "embedded.mobileprovision",
+            Self::Macos => "Contents/embedded.provisionprofile",
+        }
+    }
+
+    /// The directory of the frameworks a bundle embeds.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn frameworks(self) -> &'static str {
+        match self {
+            Self::Ios => "Frameworks",
+            Self::Macos => "Contents/Frameworks",
+        }
+    }
+
+    /// The stem of the selection cache file and the saved-profile directory.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn cache_name(self) -> &'static str {
+        match self {
+            Self::Ios => "ios-signing",
+            Self::Macos => "macos-signing",
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn sdk(self) -> &'static str {
+        match self {
+            Self::Ios => "iphoneos",
+            Self::Macos => "macosx",
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn probe_project(self) -> &'static str {
+        match self {
+            Self::Ios => IOS_SIGNING_PROBE_PROJECT,
+            Self::Macos => MACOS_SIGNING_PROBE_PROJECT,
+        }
+    }
+
+    /// Entitlements that make Xcode provision a profile for the probe.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn probe_entitlements(self) -> &'static str {
+        match self {
+            Self::Ios => IOS_SIGNING_PROBE_ENTITLEMENTS,
+            Self::Macos => MACOS_SIGNING_PROBE_ENTITLEMENTS,
+        }
+    }
+
+    /// The environment variable naming the app's entitlements file.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn entitlements_variable(self) -> &'static str {
+        match self {
+            Self::Ios => "TOKAMAK_IOS_ENTITLEMENTS",
+            Self::Macos => "TOKAMAK_MACOS_ENTITLEMENTS",
+        }
+    }
+
+    /// The setting naming the app's entitlements file.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn entitlements_setting(self) -> &'static str {
+        match self {
+            Self::Ios => "ios.entitlements",
+            Self::Macos => "macos.entitlements",
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn probe_destination(self, device_id: Option<&str>) -> String {
+        match (self, device_id) {
+            (Self::Ios, Some(device_id)) => format!("id={device_id}"),
+            (Self::Ios, None) => "generic/platform=iOS".to_owned(),
+            (Self::Macos, _) => "platform=macOS".to_owned(),
+        }
+    }
+
+    /// The probe application's path inside Xcode's derived data.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn probe_product(self) -> &'static str {
+        match self {
+            Self::Ios => "Build/Products/Debug-iphoneos/TokamakSigningProbe.app",
+            Self::Macos => "Build/Products/Debug/TokamakSigningProbe.app",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -1544,7 +1658,13 @@ mod tests {
 
     use super::{
         Identity, Platform, app_identifier_matches, configured_team_id, console_locked,
-        development_profiles, fingerprint, parse_profile, provisioning_udid, sha1_fingerprint,
+        development_profiles, fingerprint, first_requiring_profile, for_signing, for_simulator,
+        parse_profile, provisioning_udid, sha1_fingerprint, unpermitted,
+    };
+
+    #[cfg(target_os = "macos")]
+    use super::{
+        Profile, automatic_signing_error, automatic_team_id, pbx_escape, write_signing_probe,
     };
 
     #[test]
@@ -1597,11 +1717,6 @@ mod tests {
         assert!(provisioning_udid(b"not json").is_err());
         Ok(())
     }
-
-    #[cfg(target_os = "macos")]
-    use super::{
-        Profile, automatic_signing_error, automatic_team_id, pbx_escape, write_signing_probe,
-    };
 
     #[cfg(target_os = "macos")]
     fn development_identity(team_id: &str, team_name: Option<&str>) -> anyhow::Result<Identity> {
@@ -2313,6 +2428,172 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "automatic macOS signing failed for bundle com.example.app and macOS device MAC:\n\nYour team has no devices"
+        );
+    }
+
+    fn dictionary(values: &[(&str, Value)]) -> Dictionary {
+        values
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect()
+    }
+
+    fn string(value: &str) -> Value {
+        Value::String(value.to_owned())
+    }
+
+    fn strings(values: &[&str]) -> Value {
+        Value::Array(values.iter().copied().map(string).collect())
+    }
+
+    fn profile() -> Dictionary {
+        dictionary(&[
+            ("application-identifier", string("TEAM.com.example.app")),
+            ("aps-environment", string("development")),
+            ("com.apple.developer.associated-domains", string("*")),
+            ("keychain-access-groups", strings(&["TEAM.*"])),
+            ("get-task-allow", Value::Boolean(true)),
+        ])
+    }
+
+    #[test]
+    fn permits_values_the_profile_holds_or_covers_with_a_wildcard() {
+        let declared = dictionary(&[
+            ("get-task-allow", Value::Boolean(true)),
+            (
+                "com.apple.developer.associated-domains",
+                strings(&["applinks:example.com"]),
+            ),
+            (
+                "keychain-access-groups",
+                strings(&["TEAM.com.example.shared"]),
+            ),
+        ]);
+
+        assert_eq!(unpermitted(&profile(), &declared), None);
+    }
+
+    #[test]
+    fn permits_any_value_of_a_profile_valued_entitlement() {
+        let declared = dictionary(&[("aps-environment", string("production"))]);
+
+        assert_eq!(unpermitted(&profile(), &declared), None);
+    }
+
+    #[test]
+    fn names_an_entitlement_the_profile_does_not_permit() {
+        for declared in [
+            dictionary(&[(
+                "com.apple.developer.icloud-services",
+                strings(&["CloudKit"]),
+            )]),
+            dictionary(&[("keychain-access-groups", strings(&["OTHER.com.example"]))]),
+            dictionary(&[("get-task-allow", Value::Boolean(false))]),
+        ] {
+            let key = declared.keys().next().map(String::as_str);
+            assert_eq!(unpermitted(&profile(), &declared), key);
+        }
+    }
+
+    #[test]
+    fn overlays_declared_entitlements_and_keeps_profile_values() {
+        let declared = dictionary(&[
+            ("aps-environment", string("production")),
+            (
+                "keychain-access-groups",
+                strings(&["TEAM.com.example.shared"]),
+            ),
+        ]);
+
+        let entitlements = for_signing(
+            &profile(),
+            Platform::Ios,
+            "TEAM.com.example.app",
+            Some(&declared),
+        );
+
+        for (key, value) in [
+            ("aps-environment", string("development")),
+            (
+                "keychain-access-groups",
+                strings(&["TEAM.com.example.shared"]),
+            ),
+            ("get-task-allow", Value::Boolean(true)),
+        ] {
+            assert_eq!(entitlements.get(key), Some(&value), "{key}");
+        }
+    }
+
+    #[test]
+    fn signs_an_app_moving_off_the_shared_team_group_with_its_own_group_first() {
+        let groups = strings(&["TEAM.com.example.app", "TEAM.*"]);
+        let declared = dictionary(&[("keychain-access-groups", groups.clone())]);
+
+        let entitlements = for_signing(
+            &profile(),
+            Platform::Ios,
+            "TEAM.com.example.app",
+            Some(&declared),
+        );
+
+        assert_eq!(unpermitted(&profile(), &declared), None);
+        assert_eq!(entitlements.get("keychain-access-groups"), Some(&groups));
+    }
+
+    #[test]
+    fn signs_with_the_apps_identifier_and_keychain_group_in_place_of_the_profiles_patterns() {
+        let mut wildcard = profile();
+        wildcard.insert("application-identifier".to_owned(), string("TEAM.*"));
+
+        let entitlements = for_signing(&wildcard, Platform::Ios, "TEAM.com.example.app", None);
+
+        let mut expected = profile();
+        expected.insert(
+            "keychain-access-groups".to_owned(),
+            strings(&["TEAM.com.example.app"]),
+        );
+        assert_eq!(entitlements, expected);
+    }
+
+    #[test]
+    fn signs_a_mac_app_with_its_own_identifier_and_no_ungranted_keychain_group() {
+        let profile = dictionary(&[("com.apple.application-identifier", string("TEAM.*"))]);
+
+        assert_eq!(
+            for_signing(&profile, Platform::Macos, "TEAM.com.example.app", None),
+            dictionary(&[(
+                "com.apple.application-identifier",
+                string("TEAM.com.example.app")
+            )])
+        );
+    }
+
+    #[test]
+    fn embeds_declared_entitlements_for_the_simulator() {
+        let declared = dictionary(&[("aps-environment", string("development"))]);
+
+        assert_eq!(
+            for_simulator("com.example.app", Some(&declared)),
+            dictionary(&[
+                ("application-identifier", string("com.example.app")),
+                ("keychain-access-groups", strings(&["com.example.app"])),
+                ("aps-environment", string("development")),
+            ])
+        );
+    }
+
+    #[test]
+    fn finds_entitlements_an_ad_hoc_signature_cannot_carry() {
+        let sandboxed = dictionary(&[("com.apple.security.app-sandbox", Value::Boolean(true))]);
+        let pushed = dictionary(&[
+            ("com.apple.security.app-sandbox", Value::Boolean(true)),
+            ("com.apple.developer.aps-environment", string("development")),
+        ]);
+
+        assert_eq!(first_requiring_profile(&sandboxed), None);
+        assert_eq!(
+            first_requiring_profile(&pushed),
+            Some("com.apple.developer.aps-environment")
         );
     }
 }

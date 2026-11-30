@@ -2,8 +2,6 @@
 //! order, matching names with the regular expressions it builds from each
 //! pattern.
 
-#![allow(clippy::wildcard_imports)]
-
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -12,14 +10,14 @@ use indexmap::IndexMap;
 use super::*;
 
 /// The deepest directory level a glob walks below its working directory.
-const MAX_DEPTH: usize = 256;
+pub(super) const MAX_DEPTH: usize = 256;
 
 /// `fs.globSync(pattern, options)`.
 pub(super) fn glob_sync<'js>(
     ctx: Ctx<'js>,
     pattern: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let array = Array::new(ctx.clone())?;
     for (index, value) in glob_values(&ctx, pattern, options.0)?
         .into_iter()
@@ -32,17 +30,17 @@ pub(super) fn glob_sync<'js>(
 
 /// workerd's `fs.promises.glob(pattern, options)`, an async generator over
 /// `globSync`'s matches.
-pub(super) fn glob_promise<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
+pub(super) fn glob_promise<'js>(ctx: &Ctx<'js>) -> Result<Function<'js>> {
     let glob: Function = fs_module(ctx, "glob.ts")?.get("globPromise")?;
     glob.call((Function::new(ctx.clone(), glob_sync as ValueOperation)?,))
 }
 
 /// The matches of `pattern` under `options`, as names or dirents.
-fn glob_values<'js>(
+pub(super) fn glob_values<'js>(
     ctx: &Ctx<'js>,
     pattern: Value<'js>,
     options: Option<Value<'js>>,
-) -> rquickjs::Result<Vec<Value<'js>>> {
+) -> Result<Vec<Value<'js>>> {
     let patterns = glob_patterns(ctx, pattern)?;
     let options = GlobOptions::read(ctx, options)?;
     let mut walk = GlobWalk::new(ctx, &options.cwd);
@@ -55,31 +53,27 @@ fn glob_values<'js>(
 }
 
 /// The patterns `pattern` gives, each of which must be a string.
-fn glob_patterns<'js>(ctx: &Ctx<'js>, pattern: Value<'js>) -> rquickjs::Result<Vec<String>> {
+pub(super) fn glob_patterns<'js>(ctx: &Ctx<'js>, pattern: Value<'js>) -> Result<Vec<String>> {
     let spread: Function = fs_module(ctx, "glob.ts")?.get("globPatterns")?;
     let patterns: Array = spread.call((pattern,))?;
     patterns
         .iter::<Value>()
         .map(|value| match value?.into_string() {
             Some(text) => text.to_string(),
-            None => Err(throw_type_error(
-                ctx,
-                "ERR_INVALID_ARG_TYPE",
-                "The \"pattern\" argument must be of type string",
-            )),
+            None => Err(invalid_arg_type(ctx, "pattern", "of type string")),
         })
         .collect()
 }
 
 /// The options a glob reads, as workerd reads them.
-struct GlobOptions<'js> {
-    cwd: String,
-    with_file_types: bool,
-    exclude: Exclude<'js>,
+pub(super) struct GlobOptions<'js> {
+    pub(super) cwd: String,
+    pub(super) with_file_types: bool,
+    pub(super) exclude: Exclude<'js>,
 }
 
 /// What a glob leaves out of its matches.
-enum Exclude<'js> {
+pub(super) enum Exclude<'js> {
     Nothing,
     /// The matches, as names or dirents, the function returns truthy for.
     Function(Function<'js>),
@@ -88,16 +82,12 @@ enum Exclude<'js> {
 }
 
 impl<'js> GlobOptions<'js> {
-    fn read(ctx: &Ctx<'js>, options: Option<Value<'js>>) -> rquickjs::Result<Self> {
+    pub(super) fn read(ctx: &Ctx<'js>, options: Option<Value<'js>>) -> Result<Self> {
         let options = match options.filter(|value| !value.is_undefined()) {
             None => Object::new(ctx.clone())?,
             Some(value) if value.is_object() && !value.is_function() => Object::from_value(value)?,
             Some(_) => {
-                return Err(throw_type_error(
-                    ctx,
-                    "ERR_INVALID_ARG_TYPE",
-                    "The \"options\" argument must be of type object",
-                ));
+                return Err(invalid_options(ctx));
             }
         };
         Ok(Self {
@@ -109,11 +99,11 @@ impl<'js> GlobOptions<'js> {
 
     /// The values for `matches`, each named relative to the working directory,
     /// with the excluded ones left out.
-    fn results(
+    pub(super) fn results(
         &self,
         ctx: &Ctx<'js>,
         matches: IndexMap<String, Option<DirectoryEntry>>,
-    ) -> rquickjs::Result<Vec<Value<'js>>> {
+    ) -> Result<Vec<Value<'js>>> {
         let mut values = Vec::new();
         for (relative, entry) in matches {
             if relative.is_empty() || self.exclude.matches_name(&relative)? {
@@ -133,12 +123,12 @@ impl<'js> GlobOptions<'js> {
 
     /// The dirent of the match `relative`, whose parent path joins the working
     /// directory as given and the match's parent.
-    fn dirent_at(
+    pub(super) fn dirent_at(
         &self,
         ctx: &Ctx<'js>,
         relative: &str,
         entry: Option<&DirectoryEntry>,
-    ) -> rquickjs::Result<Object<'js>> {
+    ) -> Result<Object<'js>> {
         let (parent_path, name) = match relative.rsplit_once('/') {
             Some((parent, name)) => (format!("{}/{parent}", self.cwd), name),
             None => (self.cwd.clone(), relative),
@@ -150,7 +140,7 @@ impl<'js> GlobOptions<'js> {
 
 /// The `cwd` option: a `file:` URL's path, the string given, or the working
 /// directory.
-fn glob_cwd<'js>(ctx: &Ctx<'js>, cwd: Value<'js>) -> rquickjs::Result<String> {
+pub(super) fn glob_cwd<'js>(ctx: &Ctx<'js>, cwd: Value<'js>) -> Result<String> {
     let cwd = match url_object(ctx, &cwd)? {
         Some(url) => url.get("pathname")?,
         None if cwd.is_null() || cwd.is_undefined() => {
@@ -171,7 +161,7 @@ fn glob_cwd<'js>(ctx: &Ctx<'js>, cwd: Value<'js>) -> rquickjs::Result<String> {
 impl<'js> Exclude<'js> {
     /// The `exclude` option: a function, an array of patterns, or nothing for
     /// any other value.
-    fn read(ctx: &Ctx<'js>, exclude: Value<'js>) -> rquickjs::Result<Self> {
+    pub(super) fn read(ctx: &Ctx<'js>, exclude: Value<'js>) -> Result<Self> {
         if let Some(function) = exclude.as_function() {
             return Ok(Self::Function(function.clone()));
         }
@@ -200,7 +190,7 @@ impl<'js> Exclude<'js> {
         Ok(Self::Patterns(matchers))
     }
 
-    fn matches_name(&self, relative: &str) -> rquickjs::Result<bool> {
+    pub(super) fn matches_name(&self, relative: &str) -> Result<bool> {
         let Self::Patterns(matchers) = self else {
             return Ok(false);
         };
@@ -212,7 +202,7 @@ impl<'js> Exclude<'js> {
         Ok(false)
     }
 
-    fn excludes_value(&self, ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<bool> {
+    pub(super) fn excludes_value(&self, ctx: &Ctx<'js>, value: Value<'js>) -> Result<bool> {
         let Self::Function(function) = self else {
             return Ok(false);
         };
@@ -223,13 +213,13 @@ impl<'js> Exclude<'js> {
 
 /// A JavaScript `RegExp` and its `test` method.
 #[derive(Clone)]
-struct NameMatcher<'js> {
-    regex: Object<'js>,
-    test: Function<'js>,
+pub(super) struct NameMatcher<'js> {
+    pub(super) regex: Object<'js>,
+    pub(super) test: Function<'js>,
 }
 
 impl<'js> NameMatcher<'js> {
-    fn new(ctx: &Ctx<'js>, source: &str) -> rquickjs::Result<Self> {
+    pub(super) fn new(ctx: &Ctx<'js>, source: &str) -> Result<Self> {
         let class: Constructor = ctx.globals().get("RegExp")?;
         let regex: Object = class.construct((source,))?;
         Ok(Self {
@@ -238,14 +228,14 @@ impl<'js> NameMatcher<'js> {
         })
     }
 
-    fn matches(&self, text: &str) -> rquickjs::Result<bool> {
+    pub(super) fn matches(&self, text: &str) -> Result<bool> {
         self.test.call((This(self.regex.clone()), text))
     }
 }
 
 /// One segment of a pattern.
 #[derive(Clone)]
-enum Segment<'js> {
+pub(super) enum Segment<'js> {
     /// `.`: the current directory.
     Current,
     /// `..`: the parent directory, never above the working directory.
@@ -257,7 +247,7 @@ enum Segment<'js> {
 }
 
 impl<'js> Segment<'js> {
-    fn compile(ctx: &Ctx<'js>, segment: &str) -> rquickjs::Result<Self> {
+    pub(super) fn compile(ctx: &Ctx<'js>, segment: &str) -> Result<Self> {
         Ok(match segment {
             "." => Self::Current,
             ".." => Self::Parent,
@@ -272,17 +262,17 @@ impl<'js> Segment<'js> {
 
 /// A glob's walk: the listings it has read and the matches it has found, each
 /// named relative to the working directory, in the order found.
-struct GlobWalk<'a, 'js> {
-    ctx: &'a Ctx<'js>,
-    cwd: &'a str,
-    listings: HashMap<String, Rc<[DirectoryEntry]>>,
-    matches: IndexMap<String, Option<DirectoryEntry>>,
-    segments: Vec<Segment<'js>>,
-    globstars: HashSet<(String, usize)>,
+pub(super) struct GlobWalk<'a, 'js> {
+    pub(super) ctx: &'a Ctx<'js>,
+    pub(super) cwd: &'a str,
+    pub(super) listings: HashMap<String, Rc<[DirectoryEntry]>>,
+    pub(super) matches: IndexMap<String, Option<DirectoryEntry>>,
+    pub(super) segments: Vec<Segment<'js>>,
+    pub(super) globstars: HashSet<(String, usize)>,
 }
 
 impl<'a, 'js> GlobWalk<'a, 'js> {
-    fn new(ctx: &'a Ctx<'js>, cwd: &'a str) -> Self {
+    pub(super) fn new(ctx: &'a Ctx<'js>, cwd: &'a str) -> Self {
         Self {
             ctx,
             cwd,
@@ -294,7 +284,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
     }
 
     /// Walks from the working directory for the brace-free `pattern`.
-    fn walk_pattern(&mut self, pattern: &str) -> rquickjs::Result<()> {
+    pub(super) fn walk_pattern(&mut self, pattern: &str) -> Result<()> {
         let segments = pattern_segments(pattern);
         if segments.is_empty() {
             return Ok(());
@@ -302,7 +292,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
         self.segments = segments
             .iter()
             .map(|segment| Segment::compile(self.ctx, segment))
-            .collect::<rquickjs::Result<_>>()?;
+            .collect::<Result<_>>()?;
         self.globstars.clear();
         let cwd = self.cwd;
         self.walk(0, cwd, "", 0)
@@ -310,13 +300,13 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
 
     /// Matches the segments from `index` at `absolute`, which is `relative`
     /// below the working directory and `depth` levels down.
-    fn walk(
+    pub(super) fn walk(
         &mut self,
         index: usize,
         absolute: &str,
         relative: &str,
         depth: usize,
-    ) -> rquickjs::Result<()> {
+    ) -> Result<()> {
         if depth >= MAX_DEPTH {
             return Ok(());
         }
@@ -336,7 +326,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
 
     /// Records `relative`, where the segments ran out, with its entry in the
     /// listing of the directory before `absolute`'s last slash.
-    fn match_reached(&mut self, absolute: &str, relative: &str) {
+    pub(super) fn match_reached(&mut self, absolute: &str, relative: &str) {
         if self.matches.contains_key(relative) {
             return;
         }
@@ -350,13 +340,13 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
         self.matches.insert(relative.to_owned(), entry);
     }
 
-    fn walk_up(
+    pub(super) fn walk_up(
         &mut self,
         index: usize,
         absolute: &str,
         relative: &str,
         depth: usize,
-    ) -> rquickjs::Result<()> {
+    ) -> Result<()> {
         let below_cwd = absolute
             .strip_prefix(self.cwd)
             .is_some_and(|rest| rest.starts_with('/'));
@@ -372,13 +362,13 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
         self.walk(index + 1, parent, &parts.join("/"), depth)
     }
 
-    fn walk_globstar(
+    pub(super) fn walk_globstar(
         &mut self,
         index: usize,
         absolute: &str,
         relative: &str,
         depth: usize,
-    ) -> rquickjs::Result<()> {
+    ) -> Result<()> {
         if !self.globstars.insert((absolute.to_owned(), index)) {
             return Ok(());
         }
@@ -393,14 +383,14 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
         Ok(())
     }
 
-    fn walk_matching(
+    pub(super) fn walk_matching(
         &mut self,
         index: usize,
         matcher: &NameMatcher<'js>,
         absolute: &str,
         relative: &str,
         depth: usize,
-    ) -> rquickjs::Result<()> {
+    ) -> Result<()> {
         let last = index + 1 >= self.segments.len();
         for entry in self.listing(absolute).iter() {
             if !matcher.matches(&entry.name)? {
@@ -419,7 +409,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
     }
 
     /// The entries of the directory at `path`, none when it cannot be listed.
-    fn listing(&mut self, path: &str) -> Rc<[DirectoryEntry]> {
+    pub(super) fn listing(&mut self, path: &str) -> Rc<[DirectoryEntry]> {
         if let Some(entries) = self.listings.get(path) {
             return Rc::clone(entries);
         }
@@ -434,13 +424,13 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
     }
 }
 
-fn read_listing(ctx: &Ctx<'_>, directory: &str) -> rquickjs::Result<Vec<DirectoryEntry>> {
+pub(super) fn read_listing(ctx: &Ctx<'_>, directory: &str) -> Result<Vec<DirectoryEntry>> {
     let directory = path(ctx, directory.into_js(ctx)?)?;
     vfs_call(ctx, "readdir", |vfs| vfs.read_dir(&directory))
 }
 
 /// The absolute and working-directory-relative paths of the child `name`.
-fn child_paths(absolute: &str, relative: &str, name: &str) -> (String, String) {
+pub(super) fn child_paths(absolute: &str, relative: &str, name: &str) -> (String, String) {
     let child_relative = if relative.is_empty() {
         name.to_owned()
     } else {
@@ -451,7 +441,7 @@ fn child_paths(absolute: &str, relative: &str, name: &str) -> (String, String) {
 
 /// `pattern` with its first top-level brace group expanded, each alternative
 /// expanded in turn. A group without a top-level comma stays literal.
-fn expand_braces(pattern: &str) -> Vec<String> {
+pub(super) fn expand_braces(pattern: &str) -> Vec<String> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut depth = 0_i32;
     let mut start = None;
@@ -481,7 +471,7 @@ fn expand_braces(pattern: &str) -> Vec<String> {
 }
 
 /// `chars` with the brace group from `start` to `end` expanded.
-fn expand_group(chars: &[char], start: usize, end: usize) -> Vec<String> {
+pub(super) fn expand_group(chars: &[char], start: usize, end: usize) -> Vec<String> {
     let prefix: String = chars[..start].iter().collect();
     let body: String = chars[start + 1..end].iter().collect();
     let suffix: String = chars[end + 1..].iter().collect();
@@ -497,7 +487,7 @@ fn expand_group(chars: &[char], start: usize, end: usize) -> Vec<String> {
 
 /// `text` split at each `separator` outside braces and parentheses, keeping
 /// escaped characters.
-fn split_top_level(text: &str, separator: char) -> Vec<String> {
+pub(super) fn split_top_level(text: &str, separator: char) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut depth = 0_i32;
@@ -525,7 +515,7 @@ fn split_top_level(text: &str, separator: char) -> Vec<String> {
 }
 
 /// `pattern` without a leading `./`, repeated slashes or a trailing slash.
-fn normalized_pattern(pattern: &str) -> String {
+pub(super) fn normalized_pattern(pattern: &str) -> String {
     let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
     let mut normalized = String::with_capacity(pattern.len());
     for c in pattern.chars() {
@@ -540,7 +530,7 @@ fn normalized_pattern(pattern: &str) -> String {
 }
 
 /// The segments of `pattern`, with each run of `**` segments as one.
-fn pattern_segments(pattern: &str) -> Vec<String> {
+pub(super) fn pattern_segments(pattern: &str) -> Vec<String> {
     let mut segments: Vec<String> = Vec::new();
     for segment in normalized_pattern(pattern).split('/') {
         let repeated_globstar = segment == "**" && segments.last().is_some_and(|last| last == "**");
@@ -552,7 +542,7 @@ fn pattern_segments(pattern: &str) -> Vec<String> {
 }
 
 /// The regular expression source for the glob segment `segment`.
-fn segment_source(segment: &[char]) -> String {
+pub(super) fn segment_source(segment: &[char]) -> String {
     let mut source = String::new();
     let mut in_class = false;
     let mut index = 0;
@@ -574,7 +564,12 @@ fn segment_source(segment: &[char]) -> String {
 
 /// Appends the source for the token at `index` outside a character class,
 /// returning its length.
-fn push_token(source: &mut String, segment: &[char], index: usize, in_class: &mut bool) -> usize {
+pub(super) fn push_token(
+    source: &mut String,
+    segment: &[char],
+    index: usize,
+    in_class: &mut bool,
+) -> usize {
     let c = segment[index];
     if let Some(end) = extglob_end(segment, index) {
         source.push_str(&extglob_source(c, &segment[index + 2..end]));
@@ -602,7 +597,7 @@ fn push_token(source: &mut String, segment: &[char], index: usize, in_class: &mu
 }
 
 /// The index of the `)` closing the extglob at `index`, such as `@(a|b)`.
-fn extglob_end(segment: &[char], index: usize) -> Option<usize> {
+pub(super) fn extglob_end(segment: &[char], index: usize) -> Option<usize> {
     let starts_extglob = matches!(segment[index], '@' | '*' | '+' | '?' | '!')
         && segment.get(index + 1) == Some(&'(');
     if !starts_extglob {
@@ -628,7 +623,7 @@ fn extglob_end(segment: &[char], index: usize) -> Option<usize> {
 }
 
 /// The source for the extglob `kind(inner)`.
-fn extglob_source(kind: char, inner: &[char]) -> String {
+pub(super) fn extglob_source(kind: char, inner: &[char]) -> String {
     let inner: String = inner.iter().collect();
     let group = split_top_level(&inner, '|')
         .iter()
@@ -644,7 +639,7 @@ fn extglob_source(kind: char, inner: &[char]) -> String {
     }
 }
 
-fn push_escaped(source: &mut String, c: char) {
+pub(super) fn push_escaped(source: &mut String, c: char) {
     if ".+*?^$|()[]{}\\".contains(c) {
         source.push('\\');
     }
@@ -653,7 +648,7 @@ fn push_escaped(source: &mut String, c: char) {
 
 /// The regular expression source matching the relative paths the whole
 /// pattern `pattern` names, for `exclude`.
-fn exclude_source(pattern: &str) -> String {
+pub(super) fn exclude_source(pattern: &str) -> String {
     let mut parts: Vec<Option<String>> = Vec::new();
     for segment in normalized_pattern(pattern).split('/') {
         match segment {

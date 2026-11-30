@@ -109,7 +109,7 @@ jobs:
 
       - name: Verify packaged Worker mTLS
         if: matrix.target == 'macos-arm64'
-        run: cargo test -p tokamak --features native --test packaged_worker
+        run: cargo test -p tokamak --features native --test gateway packaged_worker::
 
       - name: Setup pnpm
         if: matrix.app
@@ -141,7 +141,7 @@ jobs:
         if: matrix.target == 'macos-arm64'
         env:
           TOKAMAK_TEST_ASTRO_APP: ${{ github.workspace }}/examples/astro/build/macos/astro-tokamak.app/Contents/Resources/app
-        run: cargo test -p tokamak --features native --test packaged_worker astro_example -- --ignored
+        run: cargo test -p tokamak --features native --test gateway astro_example -- --ignored
 
       - name: Archive platform pack
         run: tar -czf "tokamak-platform-pack-${{ matrix.target }}.tar.gz" -C "target/tokamak-platform-packs/${{ matrix.target }}" .

@@ -1,0 +1,531 @@
+# The architecture tokamak's Rust code is held to.
+#
+# A layer is one high-level concept. A layer may depend only on layers listed
+# after it. A layer is made of groups, each one responsibility within the
+# layer. A group is one directory: a module whose `mod.rs` only declares its
+# files.
+#
+# Every group has a `public` list: the files other groups may use. The rest of
+# the group is private. snod resolves a reference to the file that defines the
+# item, so a file whose items another file re-exports is listed too. A layer
+# has no list of its own; its interface is its groups' public files.
+#
+# Nothing depends on the tools, so they are first. The app is the three layers
+# after them: its shell, its runtime, and what the runtime has on the device.
+# The shared layer is the only code the tools and the app both use.
+
+exclude = [
+    "target/**",
+    # Vendored crates.
+    "rquickjs/**",
+    "libsqlite3-sys/**",
+    # Build scripts and Cargo test targets.
+    "**/build.rs",
+    "tokamak/tests/**",
+    "tokamak-cli/tests/**",
+    "platforms/apple/signing/tests/**",
+]
+
+layers = [
+    # tok and the build tools.
+    "tools",
+    # The app.
+    "shell",
+    "runtime",
+    "device",
+    # What the programs share.
+    "shared",
+]
+
+[rust]
+# `runtime_contract_tests` and `contracts` are compiled only for tests.
+test_modules = ["test", "tests", "testutil", "testutils", "runtime_contract_tests", "contracts"]
+
+# The Rust SCIP index supplies symbol kinds and enclosing definition ranges.
+[capabilities]
+definition-ranges = true
+symbol-kinds = true
+
+# ---------------------------------------------------------------------------
+# tools: programs that nothing depends on
+# ---------------------------------------------------------------------------
+
+[groups.tools]
+purpose = """
+tok, the CLI a tokamak user runs, and the tools that build tokamak itself \
+and its platform packs. Each is used only by running it."""
+include-groups = [
+    "tok-command-line",
+    "tok-project",
+    "tok-build",
+    "tok-dev",
+    "tok-settings",
+    "tok-plugins",
+    "tok-platform-packs",
+    "tok-host",
+    "contributor-tools",
+    "apple-signing",
+]
+
+[groups.tok-command-line]
+purpose = """
+Parse tok's command line, print its help, and ask the rest of tok to run one \
+command."""
+paths = ["tokamak-cli/src/main.rs", "tokamak-cli/src/command_line/**"]
+public = []
+
+[groups.tok-project]
+purpose = """
+What every part of tok reads: what its commands are asked to do and report, \
+the project's Wrangler and tokamak configuration, the kinds of value a \
+setting takes, and the TypeScript types of the JSON tok exchanges with Node."""
+paths = ["tokamak-cli/src/project/**"]
+public = ["tokamak-cli/src/project/**"]
+is_common = true
+
+[groups.tok-build]
+purpose = """
+tok build and the development app of tok dev: ask the tokamak Vite plugin \
+for the project's configuration, build the project, turn its output into the \
+packaged app, stage its plugins, resolve its settings and run the platform \
+pack."""
+paths = ["tokamak-cli/src/build/**"]
+public = [
+    "tokamak-cli/src/build/pipeline.rs",
+    "tokamak-cli/src/build/development_build.rs",
+    "tokamak-cli/src/build/project.rs",
+    "tokamak-cli/src/build/worker_graph.rs",
+    "tokamak-cli/src/build/storage.rs",
+    "tokamak-cli/src/build/vite.rs",
+]
+
+[groups.tok-dev]
+purpose = """
+tok dev: run the project's development server, relay the app's connections \
+to it, and find, prepare and launch development targets."""
+paths = ["tokamak-cli/src/dev/**"]
+public = ["tokamak-cli/src/dev/**"]
+
+[groups.tok-settings]
+purpose = """
+Resolve an app's settings for a platform from options, environment variables \
+and configuration, checked against what the platform pack and the plugins \
+declare."""
+paths = ["tokamak-cli/src/settings/**"]
+public = ["tokamak-cli/src/settings/**"]
+
+[groups.tok-plugins]
+purpose = """
+The project's native plugins: find them, stage them for a platform build, \
+pin their native dependencies in tokamak.lock, scaffold a plugin package and \
+generate a plugin's TypeScript platform API."""
+paths = ["tokamak-cli/src/plugins/**"]
+public = ["tokamak-cli/src/plugins/**"]
+
+[groups.tok-platform-packs]
+purpose = "Find the installed platform packs and run their commands."
+paths = ["tokamak-cli/src/platform_packs/**"]
+public = ["tokamak-cli/src/platform_packs/**"]
+
+[groups.tok-host]
+purpose = "Paths and executables on the developer's machine."
+paths = ["tokamak-cli/src/host/**"]
+public = ["tokamak-cli/src/host/**"]
+is_common = true
+
+[groups.contributor-tools]
+purpose = """
+Build tokamak itself: runtime artifacts, the bundled SQLite and platform \
+packs."""
+paths = ["tools/xtask/src/**"]
+public = []
+
+[groups.apple-signing]
+purpose = "The Apple platform pack's tool, which assembles and signs an app bundle."
+paths = ["platforms/apple/signing/src/**"]
+public = []
+
+# ---------------------------------------------------------------------------
+# shell: how a platform starts and drives the runtime
+# ---------------------------------------------------------------------------
+
+[groups.shell]
+purpose = """
+An app as a whole: a platform's window, WebView and lifecycle, and the one \
+place that puts the app's runtime together from the layers below. Nothing \
+below refers to it."""
+include-groups = ["windows-shell", "embedding"]
+
+[groups.windows-shell]
+purpose = "The Windows app: its window, WebView, splash screen and lifecycle."
+paths = ["platforms/windows/source/**"]
+public = []
+
+[groups.embedding]
+purpose = """
+One app's runtime, as a shell drives it: its assembly from the layers below, \
+its start sequence, what a shell asks of it while it runs, and the C and JNI \
+functions the Apple and Android shells call."""
+paths = ["tokamak/src/lib.rs", "tokamak/src/embedding/**"]
+public = [
+    "tokamak/src/lib.rs",
+    "tokamak/src/embedding/error.rs",
+    "tokamak/src/embedding/server.rs",
+    "tokamak/src/embedding/assembly.rs",
+    "tokamak/src/embedding/apple_ffi.rs",
+    "tokamak/src/embedding/android_jni.rs",
+]
+
+# ---------------------------------------------------------------------------
+# runtime: what the app does
+# ---------------------------------------------------------------------------
+
+[groups.runtime]
+purpose = """
+Run a packaged app's Workers and give them every API Worker code sees. It is \
+the only layer that runs JavaScript."""
+include-groups = [
+    "worker",
+    "services",
+    "storage",
+    "development",
+    "plugins",
+    "fs",
+    "network",
+    "globals",
+    "crypto",
+    "compression",
+    "intl",
+    "host-module",
+    "js-interop",
+]
+
+[groups.worker]
+purpose = """
+Load a packaged app and run its Workers in QuickJS: create each context, \
+load its modules, and carry requests, events and service calls into it and \
+their results out. It answers from the app's static assets, and finds the \
+parts an app links only when it uses them. It names no API: it declares the \
+APIs a context needs and is given them."""
+paths = ["tokamak/src/worker/**"]
+public = [
+    "tokamak/src/worker/dispatcher/apis.rs",
+    "tokamak/src/worker/dispatcher/app.rs",
+    "tokamak/src/worker/dispatcher/packaged_app.rs",
+    "tokamak/src/worker/quickjs.rs",
+    "tokamak/src/worker/storage_part.rs",
+    "tokamak/src/worker/linked_parts.rs",
+    "tokamak/src/worker/assets.rs",
+]
+# The engine's failure type, which every file that runs JavaScript returns,
+# and the module compiler, which knows nothing of its callers.
+common = ["tokamak/src/worker/quickjs.rs"]
+
+[groups.services]
+purpose = """
+A Worker's calls on another packaged Worker: the binding the caller holds, \
+the values and streams that cross between the two, and how long a call may \
+run. It asks for a call to be run; it does not run Workers."""
+paths = ["tokamak/src/services/**"]
+public = [
+    "tokamak/src/services/bindings.rs",
+    "tokamak/src/services/lifetime.rs",
+    "tokamak/src/services/messages.rs",
+]
+
+[groups.storage]
+purpose = """
+KV, D1 and R2 bindings: their host functions, and the stores behind them on \
+the device. Linked only into apps with storage bindings."""
+paths = ["tokamak/src/storage/**"]
+public = []
+
+[groups.development]
+purpose = """
+Answers requests by forwarding them to the host development server, and \
+carries events and plugin calls between the app and the development Worker. \
+It runs no Worker. Linked only into development apps."""
+paths = ["tokamak/src/development/**"]
+public = []
+
+[groups.plugins]
+purpose = """
+The Worker's calls and subscriptions on the shell's plugins: the host \
+functions a Worker calls, and the matching of each call to its replies. \
+Payloads are opaque bytes."""
+paths = ["tokamak/src/plugins/**"]
+public = ["tokamak/src/plugins/**"]
+
+[groups.fs]
+purpose = """
+node:fs and node:fs/promises: their host functions, and the request-scoped \
+virtual filesystem behind them, with the packaged bundle mounted read-only."""
+paths = ["tokamak/src/fs/**"]
+public = ["tokamak/src/fs/node/context.rs"]
+common = ["tokamak/src/fs/vfs/error.rs", "tokamak/src/fs/vfs/types.rs"]
+
+[groups.network]
+purpose = """
+The connections a Worker makes and what travels over them: the host \
+functions of fetch, of TCP and TLS sockets, of URL and of HTMLRewriter, and \
+the HTTP client behind outbound requests."""
+paths = ["tokamak/src/network/**"]
+public = ["tokamak/src/network/**"]
+
+[groups.globals]
+purpose = """
+The host functions of the small web globals: buffers, timers, async context, \
+object classes, text decoding and the Cache API."""
+paths = ["tokamak/src/globals/**"]
+public = ["tokamak/src/globals/**"]
+
+[groups.crypto]
+purpose = """
+The host functions of Web Crypto and node:crypto, and the primitives behind \
+them."""
+paths = ["tokamak/src/crypto/**"]
+public = ["tokamak/src/crypto/host_functions.rs"]
+common = ["tokamak/src/crypto/common.rs"]
+
+[groups.compression]
+purpose = """
+Compression codecs, the host functions of CompressionStream and node:zlib \
+over them, and the content codings of HTTP bodies."""
+paths = ["tokamak/src/compression/**"]
+public = [
+    "tokamak/src/compression/host_functions.rs",
+    "tokamak/src/compression/codec.rs",
+    "tokamak/src/compression/http.rs",
+]
+
+[groups.intl]
+purpose = "Intl's host functions and the locale data behind them."
+paths = ["tokamak/src/intl/**"]
+public = ["tokamak/src/intl/host_functions.rs"]
+
+[groups.host-module]
+purpose = """
+The module through which the runtime's JavaScript reaches every host \
+function, and the public names of the builtin modules."""
+paths = ["tokamak/src/host_module/**"]
+public = ["tokamak/src/host_module/**"]
+
+[groups.js-interop]
+purpose = """
+What Rust code needs in order to be called from JavaScript: typed JavaScript \
+values, Error objects, cancellation and tasks. It knows no API and no \
+builtin module."""
+paths = ["tokamak/src/js_interop/**"]
+public = ["tokamak/src/js_interop/**"]
+is_common = true
+
+# ---------------------------------------------------------------------------
+# device: what the runtime is built on
+# ---------------------------------------------------------------------------
+
+[groups.device]
+purpose = """
+What the runtime does without JavaScript or Workers: the WebView's \
+connection, certificates and TLS, and what a shell and the runtime exchange. \
+It is usable without QuickJS."""
+include-groups = ["gateway", "request-model", "tls", "shell-interface", "sync"]
+
+[groups.gateway]
+purpose = """
+Accept the WebView's connections on loopback over mutual TLS, speak HTTP/1.1 \
+and WebSocket, and hand each request and event to a handler."""
+paths = ["tokamak/src/gateway/**"]
+public = ["tokamak/src/gateway/server.rs", "tokamak/src/gateway/transport.rs"]
+
+[groups.request-model]
+purpose = """
+What the gateway hands to a handler: requests, responses, WebSocket messages \
+and frames, events, the interface every handler implements, and waking a \
+thread that waits on a socket."""
+paths = ["tokamak/src/request_model/**"]
+public = ["tokamak/src/request_model/**"]
+is_common = true
+
+[groups.tls]
+purpose = """
+The app's certificates, their generation, renewal and validation, the \
+answers to the platform's TLS challenges, and every TLS configuration the \
+runtime uses."""
+paths = ["tokamak/src/tls/**"]
+public = ["tokamak/src/tls/certificates.rs", "tokamak/src/tls/config.rs"]
+
+[groups.shell-interface]
+purpose = """
+What a shell and the runtime exchange: the runtime's configuration, its \
+lifecycle events and the listener that carries them, the platform's TLS \
+challenges and the answers to them, and the plugin handler a shell \
+implements with the replies it gives."""
+paths = ["tokamak/src/shell_interface/**"]
+public = ["tokamak/src/shell_interface/**"]
+is_common = true
+
+[groups.sync]
+purpose = "Mutex access that outlives a panic in another holder."
+paths = ["tokamak/src/sync/**"]
+public = ["tokamak/src/sync/**"]
+is_common = true
+
+# ---------------------------------------------------------------------------
+# shared: what the programs share
+# ---------------------------------------------------------------------------
+
+[groups.shared]
+purpose = """
+The formats that cross between the app, tok, the tools and JavaScript, and \
+the code more than one program uses. It depends on nothing above it."""
+include-groups = ["package", "native-protocol", "tool-library", "typescript-types", "macros"]
+
+[groups.package]
+purpose = """
+A packaged app: its directory layout, manifests and Worker environment, the \
+names of the runtime parts an app links, the reading and writing of its \
+files, and the compiling of a Worker's modules to bytecode. tok writes a \
+package and the runtime reads it."""
+paths = ["tokamak/src/package/**"]
+public = ["tokamak/src/package/**"]
+is_common = true
+
+[groups.native-protocol]
+purpose = """
+The framing of plugin calls and their replies between JavaScript and native \
+code."""
+paths = ["tokamak/src/native_protocol/**"]
+public = ["tokamak/src/native_protocol/**"]
+is_common = true
+
+[groups.tool-library]
+purpose = """
+What tok and the tools that build platform packs share: the platform pack \
+manifest, file copying and a command-line tool's exit code."""
+paths = ["tokamak-cli/src/lib.rs", "tokamak-cli/src/tool_library/**"]
+public = ["tokamak-cli/src/lib.rs", "tokamak-cli/src/tool_library/**"]
+is_common = true
+
+[groups.typescript-types]
+purpose = "The TypeScript form of the Rust values that cross to JavaScript and Node."
+paths = ["tokamak/src/typescript_types/**"]
+public = ["tokamak/src/typescript_types/**"]
+is_common = true
+
+[groups.macros]
+purpose = "The macros that derive TypeScript forms and declare host functions."
+paths = ["tokamak-macros/src/**"]
+public = ["tokamak-macros/src/lib.rs"]
+is_common = true
+
+# ---------------------------------------------------------------------------
+# Rules: every built-in rule is on
+# ---------------------------------------------------------------------------
+
+# A dependency on an earlier layer breaks the architecture.
+[[rules]]
+name = "layer-violation"
+enabled = true
+warning = "none"
+error = 1
+
+# A file that no layer claims and that uses a layer's code.
+[[rules]]
+name = "unassigned-file"
+message = "A file that belongs to no layer uses this symbol"
+scope = "group.symbol"
+expression = "ungrouped_uses"
+error = 0
+
+[[rules]]
+name = "private-boundary-violation"
+enabled = true
+
+[[rules]]
+name = "broad-group-boundary"
+enabled = true
+
+[[rules]]
+name = "cuckoo-symbol"
+enabled = true
+
+[[rules]]
+name = "not-true-common"
+enabled = true
+
+[[rules]]
+name = "excessive-common"
+enabled = true
+
+[[rules]]
+name = "cyclic-dependencies"
+enabled = true
+
+[[rules]]
+name = "unstable-dependency"
+enabled = true
+
+[[rules]]
+name = "orphan"
+enabled = true
+exclude = [
+    # Test modules: snod measures their references apart from the graph.
+    "**/tests.rs",
+    "tokamak/src/embedding/runtime_contract_tests.rs",
+    "tokamak-cli/src/project/contracts.rs",
+    # A `mod.rs` holds only `mod` declarations, which snod counts as namespace
+    # references.
+    "**/mod.rs",
+    # `#![cfg(windows)]`: empty in an index built for another target.
+    "platforms/windows/source/lib.rs",
+]
+
+[[rules]]
+name = "excessive-direct-dependencies"
+enabled = true
+
+[[rules]]
+name = "excessive-direct-dependents"
+enabled = true
+
+[[rules]]
+name = "excessive-transitive-dependencies"
+enabled = true
+exclude = [
+    # The assembly of an app's runtime, which names every part of it.
+    "tokamak/src/embedding/assembly.rs",
+    # The Windows app's entry point, which starts the assembled runtime.
+    "platforms/windows/source/shell.rs",
+]
+
+[[rules]]
+name = "excessive-transitive-dependents"
+enabled = true
+
+[[rules]]
+name = "widely-referenced-symbol"
+enabled = true
+
+[[rules]]
+name = "broad-cross-file-surface"
+enabled = true
+
+[[rules]]
+name = "many-cross-file-writers"
+enabled = true
+
+[[rules]]
+name = "excessive-definition-dependencies"
+enabled = true
+
+[[rules]]
+name = "excessively-coupled-function"
+enabled = true
+
+[[rules]]
+name = "excessively-coupled-class"
+enabled = true
+
+[[rules]]
+name = "excessively-coupled-file"
+enabled = true

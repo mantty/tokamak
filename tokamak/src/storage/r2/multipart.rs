@@ -10,12 +10,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use tokamak_macros::JsType;
 
-use super::body::Pending;
-use super::{
-    Body, BodyWriter, Failure, Json, ObjectMetadata, R2Bucket, R2Object, Written, find, hex,
-    random_name, record, remove_files, validate_key, validate_metadata,
-};
-use crate::lock;
+use super::body::{Body, BodyWriter, Pending, random_name};
+use super::bucket::{R2Bucket, remove_files};
+use super::checksum::hex;
+use super::failure::Failure;
+use super::metadata::{Json, ObjectMetadata};
+use super::object::{R2Object, Written, find, record, validate_key};
+use crate::sync::mutex::lock;
 
 /// An upload's states.
 const IN_PROGRESS: i64 = 0;
@@ -61,7 +62,7 @@ impl R2Bucket {
         metadata: &ObjectMetadata,
     ) -> Result<String, Failure> {
         validate_key(key)?;
-        validate_metadata(&metadata.custom_metadata)?;
+        metadata.validate()?;
         let id = random_name()?;
         lock(&self.connection).execute(
             "INSERT INTO uploads (id, key, http_metadata, custom_metadata, storage_class, state)
