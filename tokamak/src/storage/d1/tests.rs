@@ -9,7 +9,7 @@ use super::{
 };
 use crate::storage::sqlite;
 use crate::storage::store::{Location, Open};
-use crate::sync::lock;
+use crate::sync::mutex::lock;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

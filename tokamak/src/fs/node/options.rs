@@ -1,5 +1,3 @@
-#![allow(clippy::wildcard_imports)]
-
 //! The options node:fs functions take.
 
 use super::*;
@@ -25,10 +23,7 @@ impl Default for FsOptions {
     }
 }
 
-pub(super) fn parse_options<'js>(
-    ctx: &Ctx<'js>,
-    value: Option<Value<'js>>,
-) -> rquickjs::Result<FsOptions> {
+pub(super) fn parse_options<'js>(ctx: &Ctx<'js>, value: Option<Value<'js>>) -> Result<FsOptions> {
     let Some(value) = value else {
         return Ok(FsOptions::default());
     };
@@ -44,7 +39,7 @@ pub(super) fn parse_options<'js>(
     let object = value
         .try_into_object()
         .map_err(|_| Exception::throw_type(ctx, "filesystem options must be a string or object"))?;
-    let boolean = |name: &str, default: bool| -> rquickjs::Result<bool> {
+    let boolean = |name: &str, default: bool| -> Result<bool> {
         Ok(object.get::<_, Option<bool>>(name)?.unwrap_or(default))
     };
     Ok(FsOptions {
@@ -74,7 +69,7 @@ pub(super) fn check_encoding<'js>(
     ctx: &Ctx<'js>,
     options: Option<&Value<'js>>,
     check: EncodingCheck,
-) -> rquickjs::Result<()> {
+) -> Result<()> {
     let Some(options) = options.filter(|options| !options.is_undefined()) else {
         return Ok(());
     };
@@ -84,11 +79,7 @@ pub(super) fn check_encoding<'js>(
     } else if options.is_object() && !options.is_array() && !options.is_function() {
         Object::from_value(options.clone())?.get("encoding")?
     } else {
-        return Err(throw_type_error(
-            ctx,
-            "ERR_INVALID_ARG_TYPE",
-            "The \"options\" argument must be of type object",
-        ));
+        return Err(invalid_options(ctx));
     };
     let allowed = encoding.is_undefined()
         || (encoding.is_null() && check == EncodingCheck::NullAllowed)
@@ -107,7 +98,7 @@ pub(super) fn check_encoding<'js>(
 }
 
 /// Whether `encoding` is `"buffer"` or an encoding `Buffer.isEncoding` accepts.
-pub(super) fn is_encoding<'js>(ctx: &Ctx<'js>, encoding: &Value<'js>) -> rquickjs::Result<bool> {
+pub(super) fn is_encoding<'js>(ctx: &Ctx<'js>, encoding: &Value<'js>) -> Result<bool> {
     if let Some(text) = encoding.as_string()
         && text.to_string()? == "buffer"
     {
@@ -121,7 +112,7 @@ pub(super) fn is_encoding<'js>(ctx: &Ctx<'js>, encoding: &Value<'js>) -> rquickj
 pub(super) fn option_property<'js>(
     value: Option<&Value<'js>>,
     name: &str,
-) -> rquickjs::Result<Option<Value<'js>>> {
+) -> Result<Option<Value<'js>>> {
     value
         .and_then(Value::as_object)
         .map_or(Ok(None), |object| object.get(name))
@@ -140,10 +131,7 @@ const fn numeric_open_options(flags: i32) -> OpenOptions {
     }
 }
 
-pub(super) fn open_options<'js>(
-    ctx: &Ctx<'js>,
-    value: Option<Value<'js>>,
-) -> rquickjs::Result<OpenOptions> {
+pub(super) fn open_options<'js>(ctx: &Ctx<'js>, value: Option<Value<'js>>) -> Result<OpenOptions> {
     let Some(value) = value else {
         return Ok(numeric_open_options(0));
     };

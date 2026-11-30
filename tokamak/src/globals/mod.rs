@@ -1,9 +1,6 @@
+//! The host functions of the small web globals: buffers, timers, URLs, async
+//! context, object classes, text decoding and the Cache API.
+
 pub(crate) mod buffers;
-pub(crate) mod compression;
-mod crypto;
-mod html_rewriter;
-mod intl;
-pub(crate) mod native;
-pub(crate) mod plugins;
-mod url;
-mod web;
+pub(crate) mod cache;
+pub(crate) mod web;

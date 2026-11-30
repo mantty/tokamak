@@ -3,38 +3,23 @@
 
 //! `tokamak` command line entry point.
 
-mod certs;
+mod build;
 mod command_line;
-#[cfg(test)]
-mod contracts;
 mod dev;
-mod development_build;
-mod devices;
-mod lock;
-mod packs;
-mod paths;
-mod pipeline;
-mod platform_input;
-mod plugin_api;
-mod plugin_settings;
+mod host;
+mod platform_packs;
 mod plugins;
 mod project;
-mod requests;
-mod scaffold;
 mod settings;
-mod splash;
-mod storage;
-mod tokamak_config;
-mod vite;
-mod worker;
-mod worker_graph;
-mod wrangler_config;
 
 use std::env;
 use std::process::ExitCode;
 
 use anyhow::Result;
-use command_line::{PluginCommand, Request};
+use build::pipeline;
+use command_line::arguments::{self, PluginCommand, Request};
+use platform_packs::certs;
+use plugins::{plugin_api, scaffold};
 use tokamak_cli::Target;
 
 fn main() -> ExitCode {
@@ -42,7 +27,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<()> {
-    match command_line::parse(env::args_os().collect())? {
+    match arguments::parse(env::args_os().collect())? {
         Request::Plugin(command) => plugin(command),
         Request::Build(request) => {
             for summary in pipeline::run(&request)? {
@@ -50,9 +35,9 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Request::Dev(request) => dev::run(&request),
+        Request::Dev(request) => dev::session::run(&request),
         Request::Devices => {
-            devices::list();
+            dev::devices::list();
             Ok(())
         }
         Request::Certs => certs::list(),

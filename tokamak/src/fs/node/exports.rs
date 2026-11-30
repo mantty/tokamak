@@ -1,6 +1,6 @@
-//! Native `node:fs` bindings for the tokamak `QuickJS` runtime.
+//! The modules `node:fs` and `node:fs/promises` export, and the names they
+//! export.
 
-#[allow(clippy::wildcard_imports)]
 use super::*;
 
 /// The native `node:fs` module name.
@@ -12,11 +12,11 @@ pub const PROMISES_MODULE_NAME: &str = "node:fs/promises";
 pub struct NodeFsModule;
 
 impl ModuleDef for NodeFsModule {
-    fn declare(declare: &Declarations) -> rquickjs::Result<()> {
+    fn declare(declare: &Declarations) -> Result<()> {
         declare_exports(declare, false)
     }
 
-    fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> rquickjs::Result<()> {
+    fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> Result<()> {
         export_module(ctx, exports, false)
     }
 }
@@ -25,16 +25,16 @@ impl ModuleDef for NodeFsModule {
 pub struct NodeFsPromisesModule;
 
 impl ModuleDef for NodeFsPromisesModule {
-    fn declare(declare: &Declarations) -> rquickjs::Result<()> {
+    fn declare(declare: &Declarations) -> Result<()> {
         declare_exports(declare, true)
     }
 
-    fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> rquickjs::Result<()> {
+    fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> Result<()> {
         export_module(ctx, exports, true)
     }
 }
 
-pub(super) fn declare_exports(declare: &Declarations, promises_only: bool) -> rquickjs::Result<()> {
+pub(super) fn declare_exports(declare: &Declarations, promises_only: bool) -> Result<()> {
     let own: &[&str] = if promises_only {
         &["constants", "watch", "FileHandle", "default"]
     } else {
@@ -61,28 +61,33 @@ pub(super) fn declare_exports(declare: &Declarations, promises_only: bool) -> rq
             "default",
         ]
     };
-    for &name in own.iter().chain(&function_names(promises_only)) {
+    for &name in own {
+        declare.declare(name)?;
+    }
+    for name in function_names(promises_only) {
         declare.declare(name)?;
     }
     Ok(())
 }
 
 /// The names of the functions a module exports from the tables.
-fn function_names(promises_only: bool) -> Vec<&'static str> {
+fn function_names(promises_only: bool) -> Vec<String> {
+    let names = |names: &mut dyn Iterator<Item = &str>| names.map(str::to_owned).collect();
+    let shared = OPERATIONS.iter().map(|&(name, _)| name);
     if promises_only {
-        return PROMISES.iter().map(|&(name, _)| name).collect();
+        return names(&mut shared.chain(PROMISES.iter().map(|&(name, _)| name)));
     }
-    let functions = FUNCTIONS.iter().map(|&(name, _)| name);
-    functions
-        .chain(CALLBACKS.iter().map(|&(name, _)| name))
-        .collect()
+    let own = FUNCTIONS.iter().map(|&(name, _)| name);
+    let mut all: Vec<String> = names(&mut own.chain(CALLBACKS.iter().map(|&(name, _)| name)));
+    all.extend(shared.flat_map(|name| [name.to_owned(), format!("{name}Sync")]));
+    all
 }
 
 pub(super) fn export_module<'js>(
     ctx: &Ctx<'js>,
     exports: &Exports<'js>,
     promises_only: bool,
-) -> rquickjs::Result<()> {
+) -> Result<()> {
     let module = ModuleExports {
         ctx,
         exports,
@@ -109,10 +114,7 @@ pub(super) fn export_module<'js>(
     exports.export("default", module.default).map(|_| ())
 }
 
-pub(super) fn export_constants(
-    module: &ModuleExports<'_, '_>,
-    promises_only: bool,
-) -> rquickjs::Result<()> {
+pub(super) fn export_constants(module: &ModuleExports<'_, '_>, promises_only: bool) -> Result<()> {
     let constants = constants(module.ctx.clone())?;
     if !promises_only {
         for (name, value) in [("F_OK", 0), ("R_OK", 4), ("W_OK", 2), ("X_OK", 1)] {
@@ -122,15 +124,22 @@ pub(super) fn export_constants(
     module.value("constants", constants.into_value())
 }
 
-fn export_functions(module: &ModuleExports<'_, '_>) -> rquickjs::Result<()> {
+fn export_functions(module: &ModuleExports<'_, '_>) -> Result<()> {
+    for &(name, operation) in OPERATIONS {
+        let function = operation.sync(module.ctx)?;
+        module.value(&format!("{name}Sync"), function.into_value())?;
+    }
     for &(name, export) in FUNCTIONS {
         export(module, name)?;
     }
     Ok(())
 }
 
-fn export_callbacks<'js>(module: &ModuleExports<'_, 'js>) -> rquickjs::Result<()> {
-    for &(name, operation) in CALLBACKS {
+fn export_callbacks<'js>(module: &ModuleExports<'_, 'js>) -> Result<()> {
+    let shared = OPERATIONS
+        .iter()
+        .map(|&(name, operation)| (name, CallbackOperation::Shared(operation)));
+    for (name, operation) in shared.chain(CALLBACKS.iter().copied()) {
         let function = Function::new(
             module.ctx.clone(),
             move |ctx: Ctx<'js>, args: Rest<Value<'js>>| callback_call(ctx, operation, args),
@@ -143,7 +152,7 @@ fn export_callbacks<'js>(module: &ModuleExports<'_, 'js>) -> rquickjs::Result<()
     module.function("read", read_callback)
 }
 
-pub(super) fn export_streams(module: &ModuleExports<'_, '_>) -> rquickjs::Result<()> {
+pub(super) fn export_streams(module: &ModuleExports<'_, '_>) -> Result<()> {
     let streams = fs_module(module.ctx, "streams.ts")?;
     for (name, export) in [
         ("ReadStream", "ReadStream"),
@@ -160,21 +169,24 @@ pub(super) fn export_streams(module: &ModuleExports<'_, '_>) -> rquickjs::Result
     module.function("watchFile", unsupported_watch)
 }
 
-pub(super) fn unsupported_watch(ctx: Ctx<'_>) -> rquickjs::Result<()> {
+pub(super) fn unsupported_watch(ctx: Ctx<'_>) -> Result<()> {
     Err(Exception::throw_internal(
         &ctx,
         "filesystem watching is not available in the Tokamak runtime",
     ))
 }
 
-fn export_promises(module: &ModuleExports<'_, '_>) -> rquickjs::Result<()> {
+fn export_promises(module: &ModuleExports<'_, '_>) -> Result<()> {
+    for &(name, operation) in OPERATIONS {
+        module.value(name, operation.promise(module.ctx)?.into_value())?;
+    }
     for &(name, function) in PROMISES {
         module.value(name, function(module.ctx)?.into_value())?;
     }
     module.function("watch", unsupported_watch)
 }
 
-pub(super) fn constants(ctx: Ctx<'_>) -> rquickjs::Result<Object<'_>> {
+pub(super) fn constants(ctx: Ctx<'_>) -> Result<Object<'_>> {
     let object = Object::new(ctx)?;
     for (name, value) in [
         ("UV_FS_SYMLINK_DIR", 1_i32),
@@ -241,136 +253,34 @@ pub(super) fn constants(ctx: Ctx<'_>) -> rquickjs::Result<Object<'_>> {
     Ok(object)
 }
 
-// The functions `node:fs` exports as they are.
+/// A table of functions `node:fs` exports as they are, by name.
+macro_rules! functions {
+    ($($name:literal => $function:expr,)*) => {
+        &[$(($name, |module, name| module.function(name, $function)),)*]
+    };
+}
 
-/// Casting to a shared signature compiles one host wrapper per signature.
-pub(super) const FUNCTIONS: &[(&str, Export)] = &[
-    ("readFileSync", |module, name| {
-        module.function(name, read_file_sync as ValueOperation)
-    }),
-    ("writeFileSync", |module, name| {
-        module.function(name, write_file_sync as PairOptionsOperation)
-    }),
-    ("appendFileSync", |module, name| {
-        module.function(name, append_file_sync as PairOptionsOperation)
-    }),
-    ("accessSync", |module, name| {
-        module.function(name, access_sync)
-    }),
-    ("chmodSync", |module, name| {
-        module.function(name, chmod_sync as PairOperation)
-    }),
-    ("chownSync", |module, name| {
-        module.function(name, chown_sync as OwnerOperation)
-    }),
-    ("mkdirSync", |module, name| {
-        module.function(name, mkdir_sync as ValueOperation)
-    }),
-    ("readdirSync", |module, name| {
-        module.function(name, readdir_sync as ValueOperation)
-    }),
-    ("statSync", |module, name| {
-        module.function(name, stat_sync as ValueOperation)
-    }),
-    ("lstatSync", |module, name| {
-        module.function(name, lstat_sync as ValueOperation)
-    }),
-    ("existsSync", |module, name| {
-        module.function(name, exists_sync)
-    }),
-    ("unlinkSync", |module, name| {
-        module.function(name, unlink_sync)
-    }),
-    ("rmSync", |module, name| {
-        module.function(name, rm_sync as OptionsOperation)
-    }),
-    ("rmdirSync", |module, name| {
-        module.function(name, rmdir_sync as OptionsOperation)
-    }),
-    ("renameSync", |module, name| {
-        module.function(name, rename_sync as PairOperation)
-    }),
-    ("copyFileSync", |module, name| {
-        module.function(name, copy_file_sync)
-    }),
-    ("cpSync", |module, name| {
-        module.function(name, cp_sync as PairOptionsOperation)
-    }),
-    ("fchmodSync", |module, name| {
-        module.function(name, fchmod_sync)
-    }),
-    ("fchownSync", |module, name| {
-        module.function(name, fchown_sync)
-    }),
-    ("fdatasyncSync", |module, name| {
-        module.function(name, fsync_sync)
-    }),
-    ("fsyncSync", |module, name| {
-        module.function(name, fsync_sync)
-    }),
-    ("futimesSync", |module, name| {
-        module.function(name, futimes_sync)
-    }),
-    ("globSync", |module, name| {
-        module.function(name, glob_sync as ValueOperation)
-    }),
-    ("lchmodSync", |module, name| {
-        module.function(name, lchmod_sync as PairOperation)
-    }),
-    ("lchownSync", |module, name| {
-        module.function(name, lchown_sync as OwnerOperation)
-    }),
-    ("lutimesSync", |module, name| {
-        module.function(name, lutimes_sync as TimesOperation)
-    }),
-    ("linkSync", |module, name| {
-        module.function(name, link_sync as PairOperation)
-    }),
-    ("mkdtempSync", |module, name| {
-        module.function(name, mkdtemp_sync as ValueOperation)
-    }),
-    ("opendirSync", |module, name| {
-        module.function(name, opendir_sync as ValueOperation)
-    }),
-    ("symlinkSync", |module, name| {
-        module.function(name, symlink_sync as PairOperation)
-    }),
-    ("readlinkSync", |module, name| {
-        module.function(name, read_link_sync as ValueOperation)
-    }),
-    ("realpathSync", |module, name| {
-        module.function(name, realpath_sync as ValueOperation)
-    }),
-    ("openSync", |module, name| module.function(name, open_sync)),
-    ("closeSync", |module, name| {
-        module.function(name, close_sync)
-    }),
-    ("fstatSync", |module, name| {
-        module.function(name, fstat_sync)
-    }),
-    ("readSync", |module, name| module.function(name, read_sync)),
-    ("readvSync", |module, name| {
-        module.function(name, readv_sync)
-    }),
-    ("writeSync", |module, name| {
-        module.function(name, write_sync)
-    }),
-    ("writevSync", |module, name| {
-        module.function(name, writev_sync)
-    }),
-    ("truncateSync", |module, name| {
-        module.function(name, truncate_sync)
-    }),
-    ("ftruncateSync", |module, name| {
-        module.function(name, ftruncate_sync)
-    }),
-    ("statfsSync", |module, name| {
-        module.function(name, statfs_sync as ValueOperation)
-    }),
-    ("utimesSync", |module, name| {
-        module.function(name, utimes_sync as TimesOperation)
-    }),
-    ("openAsBlob", |module, name| {
-        module.function(name, open_as_blob as ValueOperation)
-    }),
-];
+pub(super) const FUNCTIONS: &[(&str, Export)] = functions! {
+    "appendFileSync" => append_file_sync as PairOptionsOperation,
+    "accessSync" => access_sync,
+    "chownSync" => chown_sync as OwnerOperation,
+    "existsSync" => exists_sync,
+    "copyFileSync" => copy_file_sync,
+    "cpSync" => cp_sync as PairOptionsOperation,
+    "fchmodSync" => fchmod_sync,
+    "fchownSync" => fchown_sync,
+    "fdatasyncSync" => fsync_sync,
+    "fsyncSync" => fsync_sync,
+    "futimesSync" => futimes_sync,
+    "globSync" => glob_sync as ValueOperation,
+    "openSync" => open_sync,
+    "closeSync" => close_sync,
+    "fstatSync" => fstat_sync,
+    "readSync" => read_sync,
+    "readvSync" => readv_sync,
+    "writeSync" => write_sync,
+    "writevSync" => writev_sync,
+    "truncateSync" => truncate_sync,
+    "ftruncateSync" => ftruncate_sync,
+    "openAsBlob" => open_as_blob as ValueOperation,
+};

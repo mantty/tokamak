@@ -1,5 +1,3 @@
-#![allow(clippy::wildcard_imports)]
-
 //! Creating, listing and removing directories and their entries.
 
 use super::*;
@@ -8,7 +6,7 @@ pub(super) fn mkdir_sync<'js>(
     ctx: Ctx<'js>,
     input: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let path = path(&ctx, input)?;
     let options_value = options.0;
     let options = if let Some(value) = options_value.as_ref()
@@ -31,7 +29,7 @@ pub(super) fn readdir_sync<'js>(
     ctx: Ctx<'js>,
     input: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     check_encoding(&ctx, options.0.as_ref(), EncodingCheck::NullRejected)?;
     let path = path(&ctx, input)?;
     let options = parse_options(&ctx, options.0)?;
@@ -51,11 +49,7 @@ pub(super) fn readdir_sync<'js>(
 
 /// The entries in `path`, or below it when `recursive`, each named by its full
 /// path without the leading slash.
-pub(super) fn dir_items(
-    ctx: &Ctx<'_>,
-    path: &str,
-    recursive: bool,
-) -> rquickjs::Result<Vec<DirItem>> {
+pub(super) fn dir_items(ctx: &Ctx<'_>, path: &str, recursive: bool) -> Result<Vec<DirItem>> {
     if !recursive {
         let (parent, entries) = vfs_call(ctx, "readdir", |vfs| {
             Ok((normalized_path(path)?, vfs.read_dir(path)?))
@@ -80,7 +74,7 @@ pub(super) fn dir_items(
         .collect())
 }
 
-pub(super) fn unlink_sync<'js>(ctx: Ctx<'js>, input: Value<'js>) -> rquickjs::Result<()> {
+pub(super) fn unlink_sync<'js>(ctx: Ctx<'js>, input: Value<'js>) -> Result<()> {
     let path = path(&ctx, input)?;
     vfs_call(&ctx, "unlink", |vfs| vfs.remove_file(&path))
 }
@@ -89,7 +83,7 @@ pub(super) fn rm_sync<'js>(
     ctx: Ctx<'js>,
     input: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<()> {
+) -> Result<()> {
     let path = path(&ctx, input)?;
     // workerd checks `force` but does not act on it.
     option_property(options.0.as_ref(), "force")?
@@ -105,7 +99,7 @@ pub(super) fn rmdir_sync<'js>(
     ctx: Ctx<'js>,
     input: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<()> {
+) -> Result<()> {
     let path = path(&ctx, input)?;
     let options = parse_options(&ctx, options.0)?;
     vfs_call(&ctx, "rm", |vfs| vfs.remove(&path, options.recursive, true))
@@ -115,7 +109,7 @@ pub(super) fn mkdtemp_sync<'js>(
     ctx: Ctx<'js>,
     prefix: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     check_encoding(&ctx, options.0.as_ref(), EncodingCheck::NullRejected)?;
     let prefix = path(&ctx, prefix)?;
     match vfs_call(&ctx, "mkdir", |vfs| vfs.make_temp_dir(&prefix))? {
@@ -133,17 +127,10 @@ pub(super) fn opendir_sync<'js>(
     ctx: Ctx<'js>,
     input: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     check_encoding(&ctx, options.0.as_ref(), EncodingCheck::ObjectOnly)?;
     let normalized = path(&ctx, input.clone())?;
     let options = parse_options(&ctx, options.0)?;
     let entries = dir_items(&ctx, &normalized, options.recursive)?;
     dir_object(&ctx, input, entries, options.encoding.as_deref()).map(Object::into_value)
-}
-
-pub(super) fn unlink_promise<'js>(
-    ctx: Ctx<'js>,
-    input: Value<'js>,
-) -> rquickjs::Result<Promise<'js>> {
-    promise_unit(ctx.clone(), unlink_sync(ctx, input))
 }

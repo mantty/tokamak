@@ -4,9 +4,9 @@ use rquickjs::class::Trace;
 use rquickjs::{Class, Ctx, IntoJs, JsLifetime, TypedArray};
 use tokamak_macros::{JsType, host_function};
 
-use super::{blocking, now, storage};
+use super::module::{blocking, now, storage};
+use crate::js_interop::typed::Serde;
 use crate::storage::kv::{Entry, Page, PutOptions, Value};
-use crate::typed::Serde;
 
 tokamak_macros::host_functions! {
     pub(super),

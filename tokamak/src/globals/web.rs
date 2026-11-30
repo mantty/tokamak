@@ -21,12 +21,12 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::cancellation::Cancellation;
-use crate::errors::checked;
-use crate::typed::JsFunction;
+use crate::js_interop::cancellation::Cancellation;
+use crate::js_interop::errors::checked;
+use crate::js_interop::typed::JsFunction;
 
 tokamak_macros::host_functions! {
-    pub(super),
+    pub(crate),
     "asyncContextGet" => async_context_get,
     "asyncContextSet" => async_context_set,
     "createDecoder" => create_decoder,
@@ -36,16 +36,16 @@ tokamak_macros::host_functions! {
     "cloneArrayBuffer" => super::buffers::clone_array_buffer,
     "scheduleTimer" => schedule_timer,
     "arrayBufferView" => super::buffers::array_buffer_view,
-    "cacheMatch" => crate::cache::cache_match,
-    "cachePut" => crate::cache::cache_put,
-    "cacheDelete" => crate::cache::cache_delete,
+    "cacheMatch" => super::cache::cache_match,
+    "cachePut" => super::cache::cache_put,
+    "cacheDelete" => super::cache::cache_delete,
     "writeStdout" => write_stdout,
     "writeStderr" => write_stderr,
-    "registerDomException" => crate::errors::register_dom_exception,
+    "registerDomException" => crate::js_interop::errors::register_dom_exception,
 }
 
 /// Prepares `ctx` for these host functions.
-pub(super) fn install(ctx: &Ctx<'_>) {
+pub(crate) fn install(ctx: &Ctx<'_>) {
     super::buffers::install(ctx);
 }
 
@@ -198,7 +198,7 @@ unsafe extern "C" {
 
 /// The async context the engine carries across promise jobs: a value the
 /// runtime's TypeScript creates, whose type it declares, and Rust only holds.
-pub(super) struct AsyncContextFrame<'js>(Value<'js>);
+pub(crate) struct AsyncContextFrame<'js>(Value<'js>);
 
 impl<'js> FromJs<'js> for AsyncContextFrame<'js> {
     fn from_js(_: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Self> {
@@ -212,8 +212,8 @@ impl<'js> IntoJs<'js> for AsyncContextFrame<'js> {
     }
 }
 
-impl crate::typescript::JsType for AsyncContextFrame<'_> {
-    fn typescript(_: &mut crate::typescript::Types) -> String {
+impl crate::typescript_types::JsType for AsyncContextFrame<'_> {
+    fn typescript(_: &mut crate::typescript_types::Types) -> String {
         "AsyncContextFrame".to_owned()
     }
 }
@@ -312,7 +312,7 @@ fn schedule<'js>(
                     if pending.queue.pending.borrow().first() == Some(&pending.key) { break; }
                     changed.await;
                 }
-            } => crate::tasks::run_task(&callback, (), &cancelled),
+            } => crate::js_interop::tasks::run_task(&callback, (), &cancelled),
         }
         drop(pending);
     });

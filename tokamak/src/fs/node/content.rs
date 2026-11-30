@@ -1,12 +1,10 @@
-#![allow(clippy::wildcard_imports)]
-
 //! Reading and writing file content, by path and by descriptor.
 
 use super::*;
 
 /// The whole content of the file `descriptor` names, as workerd's `readAll`
 /// reads it, leaving the descriptor at the end of the file.
-pub(super) fn read_descriptor(ctx: &Ctx<'_>, descriptor: u32) -> rquickjs::Result<Vec<u8>> {
+pub(super) fn read_descriptor(ctx: &Ctx<'_>, descriptor: u32) -> Result<Vec<u8>> {
     let size = vfs_call(ctx, "fread", |vfs| vfs.files.whole_read_size(descriptor))?;
     let size = usize::try_from(size)
         .map_err(|_| Exception::throw_range(ctx, "file is too large to read"))?;
@@ -25,7 +23,7 @@ pub(super) fn write_descriptor(
     descriptor: u32,
     data: &[u8],
     append: bool,
-) -> rquickjs::Result<usize> {
+) -> Result<usize> {
     let appends = vfs_call(ctx, "fwrite", |vfs| {
         vfs.files.whole_write_appends(descriptor)
     })?;
@@ -48,7 +46,7 @@ pub(super) fn read_file_sync<'js>(
     ctx: Ctx<'js>,
     input: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     check_encoding(&ctx, options.0.as_ref(), EncodingCheck::NullAllowed)?;
     let options = parse_options(&ctx, options.0)?;
     let bytes = match path_or_fd(&ctx, input)? {
@@ -63,7 +61,7 @@ pub(super) fn write_file_sync<'js>(
     input: Value<'js>,
     data: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     write_all(&ctx, input, data, options.0)?.into_js(&ctx)
 }
 
@@ -74,7 +72,7 @@ pub(super) fn write_all<'js>(
     input: Value<'js>,
     data: Value<'js>,
     options: Option<Value<'js>>,
-) -> rquickjs::Result<usize> {
+) -> Result<usize> {
     let ctx = ctx.clone();
     let bytes = attached_bytes(&ctx, &file_view(&ctx, data, options.as_ref())?)?;
     let flag = option_property(options.as_ref(), "flag")?
@@ -104,7 +102,7 @@ pub(super) fn append_file_sync<'js>(
     input: Value<'js>,
     data: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let options = append_options(&ctx, options.0)?;
     write_file_sync(ctx, input, data, Opt(Some(options)))
 }
@@ -115,7 +113,7 @@ pub(super) fn append_file_sync<'js>(
 pub(super) fn append_options<'js>(
     ctx: &Ctx<'js>,
     options: Option<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let options = options.filter(|options| !options.is_undefined());
     let named = options
         .as_ref()
@@ -139,7 +137,7 @@ pub(super) fn open_as_blob<'js>(
     ctx: Ctx<'js>,
     input: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let path = path(&ctx, input)?;
     let blob_type = blob_type(&ctx, options.0)?;
     let bytes = vfs_call(&ctx, "open", |vfs| vfs.read_file(&path))?;
@@ -147,40 +145,27 @@ pub(super) fn open_as_blob<'js>(
 }
 
 /// `openAsBlob`'s `options.type`, checked as workerd checks it.
-pub(super) fn blob_type<'js>(
-    ctx: &Ctx<'js>,
-    options: Option<Value<'js>>,
-) -> rquickjs::Result<String> {
+pub(super) fn blob_type<'js>(ctx: &Ctx<'js>, options: Option<Value<'js>>) -> Result<String> {
     let Some(options) = options.filter(|options| !options.is_undefined()) else {
         return Ok(String::new());
     };
-    let invalid = |name: &str, kind: &str| {
-        throw_type_error(
-            ctx,
-            "ERR_INVALID_ARG_TYPE",
-            &format!("The \"{name}\" argument must be of type {kind}"),
-        )
-    };
     if options.is_array() || options.is_function() {
-        return Err(invalid("options", "object"));
+        return Err(invalid_options(ctx));
     }
-    let options = options
-        .into_object()
-        .ok_or_else(|| invalid("options", "object"))?;
+    let options = options.into_object().ok_or_else(|| invalid_options(ctx))?;
     match options.get::<_, Value>("type")? {
         blob_type if blob_type.is_undefined() => Ok(String::new()),
         blob_type => blob_type
             .into_string()
-            .ok_or_else(|| invalid("options.type", "string"))?
+            .ok_or_else(|| {
+                let message = "The \"options.type\" argument must be of type string";
+                throw_type_error(ctx, "ERR_INVALID_ARG_TYPE", message)
+            })?
             .to_string(),
     }
 }
 
-pub(super) fn truncate_sync<'js>(
-    ctx: Ctx<'js>,
-    input: Value<'js>,
-    length: Opt<u64>,
-) -> rquickjs::Result<()> {
+pub(super) fn truncate_sync<'js>(ctx: Ctx<'js>, input: Value<'js>, length: Opt<u64>) -> Result<()> {
     let path = path(&ctx, input)?;
     vfs_call(&ctx, "ftruncate", |vfs| {
         vfs.truncate(&path, length.0.unwrap_or(0))
@@ -191,6 +176,6 @@ pub(super) fn truncate_promise<'js>(
     ctx: Ctx<'js>,
     input: Value<'js>,
     length: Opt<u64>,
-) -> rquickjs::Result<Promise<'js>> {
+) -> Result<Promise<'js>> {
     promise_unit(ctx.clone(), truncate_sync(ctx, input, length))
 }

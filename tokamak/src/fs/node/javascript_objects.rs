@@ -1,18 +1,19 @@
-#![allow(clippy::wildcard_imports)]
-
 use tokamak_macros::JsType;
 
 use super::*;
 
 /// The namespace of the runtime module `fs/node/{name}`.
-pub(super) fn fs_module<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Object<'js>> {
+pub(super) fn fs_module<'js>(ctx: &Ctx<'js>, name: &str) -> Result<Object<'js>> {
     cached(ctx, &format!("__tokamak_node_fs_{name}"), |ctx| {
-        crate::modules::module_namespace(ctx.clone(), &format!("tokamak:fs/node/{name}"))
+        crate::js_interop::modules::module_namespace(
+            ctx.clone(),
+            &format!("tokamak:fs/node/{name}"),
+        )
     })
 }
 
 /// `fs/node/objects.ts`'s export `name`.
-pub(super) fn fs_object<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Constructor<'js>> {
+pub(super) fn fs_object<'js>(ctx: &Ctx<'js>, name: &str) -> Result<Constructor<'js>> {
     fs_module(ctx, "objects.ts")?.get(name)
 }
 
@@ -21,8 +22,8 @@ pub(super) fn fs_object<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Con
 pub(super) fn cached<'js, T: FromJs<'js> + IntoJs<'js> + Clone>(
     ctx: &Ctx<'js>,
     name: &str,
-    create: impl FnOnce(&Ctx<'js>) -> rquickjs::Result<T>,
-) -> rquickjs::Result<T> {
+    create: impl FnOnce(&Ctx<'js>) -> Result<T>,
+) -> Result<T> {
     if let Some(value) = ctx.globals().get::<_, Option<T>>(name)? {
         return Ok(value);
     }
@@ -66,7 +67,7 @@ pub(super) fn dir_object<'js>(
     path: Value<'js>,
     entries: Vec<DirItem>,
     encoding: Option<&str>,
-) -> rquickjs::Result<Object<'js>> {
+) -> Result<Object<'js>> {
     let handles: Vec<DirEntryRecord> = entries
         .iter()
         .map(|item| DirEntryRecord {
@@ -86,17 +87,13 @@ pub(super) fn item_dirent<'js>(
     ctx: &Ctx<'js>,
     item: &DirItem,
     encoding: Option<&str>,
-) -> rquickjs::Result<Object<'js>> {
+) -> Result<Object<'js>> {
     let name = text_value(ctx, &item.name, encoding)?;
     dirent(ctx, name, dirent_type(&item.entry), &item.parent)
 }
 
 /// The `Stats` workerd reports for `stat`.
-pub(super) fn stat_object<'js>(
-    ctx: &Ctx<'js>,
-    stat: &Stat,
-    bigint: bool,
-) -> rquickjs::Result<Object<'js>> {
+pub(super) fn stat_object<'js>(ctx: &Ctx<'js>, stat: &Stat, bigint: bool) -> Result<Object<'js>> {
     // `S_IFCHR`, `S_IFREG`, `S_IFDIR` and `S_IFLNK`.
     let file_type = match stat.kind {
         _ if stat.device => 0o20_000,
@@ -117,7 +114,7 @@ pub(super) fn text_value<'js>(
     ctx: &Ctx<'js>,
     value: &str,
     encoding: Option<&str>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     match encoding.map(str::to_ascii_lowercase).as_deref() {
         None | Some("utf8" | "utf-8") => value.to_owned().into_js(ctx),
         Some("buffer") => output(ctx.clone(), value.as_bytes(), None),
@@ -125,7 +122,7 @@ pub(super) fn text_value<'js>(
     }
 }
 
-pub(super) fn statfs_object<'js>(ctx: &Ctx<'js>, bigint: bool) -> rquickjs::Result<Object<'js>> {
+pub(super) fn statfs_object<'js>(ctx: &Ctx<'js>, bigint: bool) -> Result<Object<'js>> {
     let object = Object::new(ctx.clone())?;
     let zero = if bigint {
         BigInt::from_u64(ctx.clone(), 0)?.into_value()
@@ -144,10 +141,11 @@ pub(super) fn blob_object<'js>(
     ctx: &Ctx<'js>,
     bytes: Vec<u8>,
     mime_type: &str,
-) -> rquickjs::Result<Object<'js>> {
+) -> Result<Object<'js>> {
     // workerd's `openAsBlob` makes its own `Blob`, whatever `globalThis.Blob` is.
     let exact_blob: Function = cached(ctx, "__tokamak_node_fs_blob", |ctx| {
-        crate::modules::module_namespace(ctx.clone(), "tokamak:network/fetch.ts")?.get("exactBlob")
+        crate::js_interop::modules::module_namespace(ctx.clone(), "tokamak:network/fetch.ts")?
+            .get("exactBlob")
     })?;
     exact_blob.call((TypedArray::<u8>::new_copy(ctx.clone(), &bytes)?, mime_type))
 }
@@ -158,7 +156,7 @@ pub(super) fn dirent<'js>(
     name: Value<'js>,
     kind: u32,
     parent_path: &str,
-) -> rquickjs::Result<Object<'js>> {
+) -> Result<Object<'js>> {
     fs_object(ctx, "Dirent")?.construct((name, kind, parent_path))
 }
 
@@ -177,7 +175,7 @@ pub(super) fn output<'js>(
     ctx: Ctx<'js>,
     bytes: &[u8],
     encoding: Option<&str>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let class = buffer_class(&ctx)?;
     let from: Function = class.get("from")?;
     let buffer: Object = from.call((This(class), ArrayBuffer::new_copy(ctx.clone(), bytes)?))?;
@@ -191,24 +189,19 @@ pub(super) fn output<'js>(
 }
 
 /// The `Buffer` class of `node:buffer`, loaded on first use.
-pub(super) fn buffer_class<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
+pub(super) fn buffer_class<'js>(ctx: &Ctx<'js>) -> Result<Object<'js>> {
     cached(ctx, "__tokamak_node_fs_buffer", |ctx| {
-        crate::modules::module_namespace(ctx.clone(), "tokamak:node/buffer.ts")?.get("Buffer")
+        crate::js_interop::modules::module_namespace(ctx.clone(), "tokamak:node/buffer.ts")?
+            .get("Buffer")
     })
 }
 
 /// A promise of `result`, resolving to `undefined`.
-pub(super) fn promise_unit<'js>(
-    ctx: Ctx<'js>,
-    result: rquickjs::Result<()>,
-) -> rquickjs::Result<Promise<'js>> {
+pub(super) fn promise_unit<'js>(ctx: Ctx<'js>, result: Result<()>) -> Result<Promise<'js>> {
     promise(ctx.clone(), result.map(|()| Value::new_undefined(ctx)))
 }
 
-pub(super) fn promise<'js>(
-    ctx: Ctx<'js>,
-    result: rquickjs::Result<Value<'js>>,
-) -> rquickjs::Result<Promise<'js>> {
+pub(super) fn promise<'js>(ctx: Ctx<'js>, result: Result<Value<'js>>) -> Result<Promise<'js>> {
     let (promise, resolve, reject) = Promise::new(&ctx)?;
     match result {
         Ok(value) => resolve.call::<_, ()>((value,))?,

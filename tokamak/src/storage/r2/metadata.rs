@@ -23,8 +23,8 @@ impl Serialize for Json {
 }
 
 /// JSON the JavaScript binding wrote, whose shape Rust does not read.
-impl crate::typescript::JsType for Json {
-    fn typescript(_: &mut crate::typescript::Types) -> String {
+impl crate::typescript_types::JsType for Json {
+    fn typescript(_: &mut crate::typescript_types::Types) -> String {
         "unknown".to_owned()
     }
 }

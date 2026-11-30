@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::error::{Error, ErrorKind, Result};
 use super::path::{checked_size, read_bytes, read_memory, write_memory};
 use super::types::{Bundle, NodeType, Stat};
-use crate::sync::lock;
+use crate::sync::mutex::lock;
 
 #[derive(Clone)]
 pub(super) enum FileNode {

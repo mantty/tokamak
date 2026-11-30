@@ -3,7 +3,7 @@
 use rquickjs::{Ctx, IntoJs};
 use tokamak_macros::{JsType, host_function};
 
-use super::{blocking, storage};
+use super::module::{blocking, storage};
 
 tokamak_macros::host_functions! {
     pub(super),

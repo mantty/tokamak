@@ -1409,6 +1409,7 @@ const errorCalls: Record<string, [string, ...unknown[]]> = {
   truncateDirectory: ["truncate", "$/directory"],
   unlinkDirectory: ["unlink", "$/directory"],
   unlinkMissing: ["unlink", "$/missing"],
+  unlinkMissingExtraArgument: ["unlink", "$/missing", { recursive: true }],
   utimesMissing: ["utimes", "$/missing", 0, 0],
   writeFileDirectory: ["writeFile", "$/directory", "x"],
   writeFileUnderMissing: ["writeFile", "$/missing/child", "x"],
@@ -1432,6 +1433,9 @@ const resultCalls: Record<string, [string, ...unknown[]]> = {
   writeFileNew: ["writeFile", "$/new", "data"],
   appendFileExisting: ["appendFile", "$/file", "data"],
   cpNew: ["cp", "$/file", "$/new"],
+  unlinkFile: ["unlink", "$/file"],
+  unlinkExtraArgument: ["unlink", "$/file", { recursive: true }],
+  unlinkUndefinedArgument: ["unlink", "$/file", undefined],
 };
 
 // Makes a file, a directory with an entry and a symbolic link to itself

@@ -12,7 +12,7 @@ import { constants, zstdCompressSync } from "node:zlib";
 type UnitPatterns = Record<string, string>;
 
 const VERSION = "48.2.0";
-const output = join(import.meta.dirname, "../tokamak/src/globals/intl");
+const output = join(import.meta.dirname, "../tokamak/src/intl");
 // Listed tags plus their base languages, which are the locale fallback targets.
 const tags = readFileSync(join(import.meta.dirname, "icu-locales.txt"), "utf8").split("\n").map(line => line.trim()).filter(Boolean);
 const locales = new Set(tags.flatMap(tag => [tag, tag.split("-")[0]]));

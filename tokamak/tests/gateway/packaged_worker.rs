@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rcgen::{CertificateParams, KeyPair};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use rustls_pki_types::ServerName;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokamak::{
     AssetManifest, Config, Event, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout,
     Runtime, StorageBinding, WorkerEnvironment, WorkerManifest, write_asset_manifest, write_worker,
@@ -28,18 +28,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 #[test]
 fn starts_a_packaged_worker_with_its_declared_environment() -> TestResult {
     let temporary = tempfile::tempdir()?;
-    let (runtime, state) = start_packaged_runtime(
-        temporary.path(),
-        worker_source(),
-        &WorkerEnvironment {
-            services: BTreeMap::new(),
-            vars: BTreeMap::from([
-                ("TEXT".to_owned(), json!("value")),
-                ("JSON".to_owned(), json!({ "enabled": true })),
-            ]),
-            storage: Vec::new(),
-        },
-    )?;
+    let (runtime, state) =
+        start_packaged_runtime(temporary.path(), worker_source(), &declared_environment())?;
     let host = HOST;
     let client = (state.join("client.cert.pem"), state.join("client.key.pem"));
     let foreign = write_foreign_client(temporary.path())?;
@@ -67,18 +57,8 @@ fn starts_a_packaged_worker_with_its_declared_environment() -> TestResult {
 #[test]
 fn keeps_the_connection_open_between_requests_until_the_client_closes_it() -> TestResult {
     let temporary = tempfile::tempdir()?;
-    let (runtime, state) = start_packaged_runtime(
-        temporary.path(),
-        worker_source(),
-        &WorkerEnvironment {
-            services: BTreeMap::new(),
-            vars: BTreeMap::from([
-                ("TEXT".to_owned(), json!("value")),
-                ("JSON".to_owned(), json!({ "enabled": true })),
-            ]),
-            storage: Vec::new(),
-        },
-    )?;
+    let (runtime, state) =
+        start_packaged_runtime(temporary.path(), worker_source(), &declared_environment())?;
     let mut tls = connect_gateway(&runtime, &state)?;
 
     for _ in 0..2 {
@@ -884,15 +864,10 @@ fn package_worker(
 }
 
 /// The JSON reply to the event `name` with the JSON `event`, or null without one.
-fn emit(
-    runtime: &Runtime,
-    name: &str,
-    event: &str,
-    timeout: Duration,
-) -> TestResult<serde_json::Value> {
+fn emit(runtime: &Runtime, name: &str, event: &str, timeout: Duration) -> TestResult<Value> {
     let reply = runtime.emit(name, event.as_bytes(), timeout)?;
     if reply.is_empty() {
-        return Ok(serde_json::Value::Null);
+        return Ok(Value::Null);
     }
     Ok(serde_json::from_slice(&reply)?)
 }
@@ -1036,11 +1011,11 @@ fn start_reporting_runtime(
 }
 
 /// What the Worker recorded as `name`, once it records it.
-fn recorded(runtime: &Runtime, name: &str) -> TestResult<serde_json::Value> {
+fn recorded(runtime: &Runtime, name: &str) -> TestResult<Value> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let record = emit(runtime, name, "{}", TIMEOUT)?;
-        if record != serde_json::Value::Null || Instant::now() >= deadline {
+        if record != Value::Null || Instant::now() >= deadline {
             return Ok(record);
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -1139,6 +1114,17 @@ export class TokamakEvents extends WorkerEntrypoint {
 
 export default { fetch: () => new Response(null, { status: 404 }) };
 "#
+}
+
+/// The environment `worker_source` checks for.
+fn declared_environment() -> WorkerEnvironment {
+    WorkerEnvironment {
+        vars: BTreeMap::from([
+            ("TEXT".to_owned(), json!("value")),
+            ("JSON".to_owned(), json!({ "enabled": true })),
+        ]),
+        ..WorkerEnvironment::default()
+    }
 }
 
 fn worker_source() -> &'static [u8] {

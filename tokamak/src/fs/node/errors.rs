@@ -1,9 +1,7 @@
-#![allow(clippy::wildcard_imports)]
-
 //! The errors node:fs throws, as Node and workerd word them.
 
 use super::*;
-use crate::errors::new_error;
+use crate::js_interop::errors::new_error;
 
 /// `error` as workerd's system call `syscall` reports it: an `Error` with
 /// own `syscall`, `code` and, when it names one, `path`, as libuv errors have.
@@ -12,7 +10,7 @@ pub(super) fn vfs_exception<'js>(
     ctx: &Ctx<'js>,
     syscall: &str,
     error: &VfsError,
-) -> rquickjs::Result<Exception<'js>> {
+) -> Result<Exception<'js>> {
     let exception = new_error(ctx, &error.message(syscall))?;
     let object = exception.as_object();
     match error.code() {
@@ -49,7 +47,7 @@ pub(super) fn syscall_error<'js>(
     kind: ErrorKind,
     syscall: &str,
     path: Option<&str>,
-) -> rquickjs::Result<Exception<'js>> {
+) -> Result<Exception<'js>> {
     let (message, errno) = match kind {
         ErrorKind::AlreadyExists => ("file already exists", -17),
         ErrorKind::InvalidInput => ("invalid argument", -22),
@@ -90,6 +88,28 @@ pub(super) fn throw_type_error(ctx: &Ctx<'_>, code: &str, message: &str) -> rqui
     with_code(ctx, code)
 }
 
+/// Throws Node.js's `ERR_INVALID_ARG_TYPE` for the argument or property
+/// `name`, which must be `expected`.
+pub(super) fn invalid_arg_type(ctx: &Ctx<'_>, name: &str, expected: &str) -> rquickjs::Error {
+    let kind = argument_kind(name);
+    let message = format!("The \"{name}\" {kind} must be {expected}");
+    throw_type_error(ctx, "ERR_INVALID_ARG_TYPE", &message)
+}
+
+/// How Node.js error messages name `name`: "property" for a dotted name such
+/// as `options.offset`, "argument" otherwise.
+pub(super) fn argument_kind(name: &str) -> &'static str {
+    if name.contains('.') {
+        "property"
+    } else {
+        "argument"
+    }
+}
+
+pub(super) fn invalid_options(ctx: &Ctx<'_>) -> rquickjs::Error {
+    invalid_arg_type(ctx, "options", "of type object")
+}
+
 /// Throws a `RangeError` carrying the Node.js error `code`.
 pub(super) fn throw_range_error(ctx: &Ctx<'_>, code: &str, message: &str) -> rquickjs::Error {
     let _thrown = Exception::throw_range(ctx, message);
@@ -97,7 +117,7 @@ pub(super) fn throw_range_error(ctx: &Ctx<'_>, code: &str, message: &str) -> rqu
 }
 
 /// A primitive as `util.inspect` shows it in Node.js error messages.
-pub(super) fn inspected<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<String> {
+pub(super) fn inspected<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Result<String> {
     if let Some(text) = value.as_string() {
         return Ok(format!("'{}'", text.to_string()?));
     }

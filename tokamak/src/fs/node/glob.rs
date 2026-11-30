@@ -2,8 +2,6 @@
 //! order, matching names with the regular expressions it builds from each
 //! pattern.
 
-#![allow(clippy::wildcard_imports)]
-
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -19,7 +17,7 @@ pub(super) fn glob_sync<'js>(
     ctx: Ctx<'js>,
     pattern: Value<'js>,
     options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let array = Array::new(ctx.clone())?;
     for (index, value) in glob_values(&ctx, pattern, options.0)?
         .into_iter()
@@ -32,7 +30,7 @@ pub(super) fn glob_sync<'js>(
 
 /// workerd's `fs.promises.glob(pattern, options)`, an async generator over
 /// `globSync`'s matches.
-pub(super) fn glob_promise<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
+pub(super) fn glob_promise<'js>(ctx: &Ctx<'js>) -> Result<Function<'js>> {
     let glob: Function = fs_module(ctx, "glob.ts")?.get("globPromise")?;
     glob.call((Function::new(ctx.clone(), glob_sync as ValueOperation)?,))
 }
@@ -42,7 +40,7 @@ pub(super) fn glob_values<'js>(
     ctx: &Ctx<'js>,
     pattern: Value<'js>,
     options: Option<Value<'js>>,
-) -> rquickjs::Result<Vec<Value<'js>>> {
+) -> Result<Vec<Value<'js>>> {
     let patterns = glob_patterns(ctx, pattern)?;
     let options = GlobOptions::read(ctx, options)?;
     let mut walk = GlobWalk::new(ctx, &options.cwd);
@@ -55,21 +53,14 @@ pub(super) fn glob_values<'js>(
 }
 
 /// The patterns `pattern` gives, each of which must be a string.
-pub(super) fn glob_patterns<'js>(
-    ctx: &Ctx<'js>,
-    pattern: Value<'js>,
-) -> rquickjs::Result<Vec<String>> {
+pub(super) fn glob_patterns<'js>(ctx: &Ctx<'js>, pattern: Value<'js>) -> Result<Vec<String>> {
     let spread: Function = fs_module(ctx, "glob.ts")?.get("globPatterns")?;
     let patterns: Array = spread.call((pattern,))?;
     patterns
         .iter::<Value>()
         .map(|value| match value?.into_string() {
             Some(text) => text.to_string(),
-            None => Err(throw_type_error(
-                ctx,
-                "ERR_INVALID_ARG_TYPE",
-                "The \"pattern\" argument must be of type string",
-            )),
+            None => Err(invalid_arg_type(ctx, "pattern", "of type string")),
         })
         .collect()
 }
@@ -91,16 +82,12 @@ pub(super) enum Exclude<'js> {
 }
 
 impl<'js> GlobOptions<'js> {
-    pub(super) fn read(ctx: &Ctx<'js>, options: Option<Value<'js>>) -> rquickjs::Result<Self> {
+    pub(super) fn read(ctx: &Ctx<'js>, options: Option<Value<'js>>) -> Result<Self> {
         let options = match options.filter(|value| !value.is_undefined()) {
             None => Object::new(ctx.clone())?,
             Some(value) if value.is_object() && !value.is_function() => Object::from_value(value)?,
             Some(_) => {
-                return Err(throw_type_error(
-                    ctx,
-                    "ERR_INVALID_ARG_TYPE",
-                    "The \"options\" argument must be of type object",
-                ));
+                return Err(invalid_options(ctx));
             }
         };
         Ok(Self {
@@ -116,7 +103,7 @@ impl<'js> GlobOptions<'js> {
         &self,
         ctx: &Ctx<'js>,
         matches: IndexMap<String, Option<DirectoryEntry>>,
-    ) -> rquickjs::Result<Vec<Value<'js>>> {
+    ) -> Result<Vec<Value<'js>>> {
         let mut values = Vec::new();
         for (relative, entry) in matches {
             if relative.is_empty() || self.exclude.matches_name(&relative)? {
@@ -141,7 +128,7 @@ impl<'js> GlobOptions<'js> {
         ctx: &Ctx<'js>,
         relative: &str,
         entry: Option<&DirectoryEntry>,
-    ) -> rquickjs::Result<Object<'js>> {
+    ) -> Result<Object<'js>> {
         let (parent_path, name) = match relative.rsplit_once('/') {
             Some((parent, name)) => (format!("{}/{parent}", self.cwd), name),
             None => (self.cwd.clone(), relative),
@@ -153,7 +140,7 @@ impl<'js> GlobOptions<'js> {
 
 /// The `cwd` option: a `file:` URL's path, the string given, or the working
 /// directory.
-pub(super) fn glob_cwd<'js>(ctx: &Ctx<'js>, cwd: Value<'js>) -> rquickjs::Result<String> {
+pub(super) fn glob_cwd<'js>(ctx: &Ctx<'js>, cwd: Value<'js>) -> Result<String> {
     let cwd = match url_object(ctx, &cwd)? {
         Some(url) => url.get("pathname")?,
         None if cwd.is_null() || cwd.is_undefined() => {
@@ -174,7 +161,7 @@ pub(super) fn glob_cwd<'js>(ctx: &Ctx<'js>, cwd: Value<'js>) -> rquickjs::Result
 impl<'js> Exclude<'js> {
     /// The `exclude` option: a function, an array of patterns, or nothing for
     /// any other value.
-    pub(super) fn read(ctx: &Ctx<'js>, exclude: Value<'js>) -> rquickjs::Result<Self> {
+    pub(super) fn read(ctx: &Ctx<'js>, exclude: Value<'js>) -> Result<Self> {
         if let Some(function) = exclude.as_function() {
             return Ok(Self::Function(function.clone()));
         }
@@ -203,7 +190,7 @@ impl<'js> Exclude<'js> {
         Ok(Self::Patterns(matchers))
     }
 
-    pub(super) fn matches_name(&self, relative: &str) -> rquickjs::Result<bool> {
+    pub(super) fn matches_name(&self, relative: &str) -> Result<bool> {
         let Self::Patterns(matchers) = self else {
             return Ok(false);
         };
@@ -215,11 +202,7 @@ impl<'js> Exclude<'js> {
         Ok(false)
     }
 
-    pub(super) fn excludes_value(
-        &self,
-        ctx: &Ctx<'js>,
-        value: Value<'js>,
-    ) -> rquickjs::Result<bool> {
+    pub(super) fn excludes_value(&self, ctx: &Ctx<'js>, value: Value<'js>) -> Result<bool> {
         let Self::Function(function) = self else {
             return Ok(false);
         };
@@ -236,7 +219,7 @@ pub(super) struct NameMatcher<'js> {
 }
 
 impl<'js> NameMatcher<'js> {
-    pub(super) fn new(ctx: &Ctx<'js>, source: &str) -> rquickjs::Result<Self> {
+    pub(super) fn new(ctx: &Ctx<'js>, source: &str) -> Result<Self> {
         let class: Constructor = ctx.globals().get("RegExp")?;
         let regex: Object = class.construct((source,))?;
         Ok(Self {
@@ -245,7 +228,7 @@ impl<'js> NameMatcher<'js> {
         })
     }
 
-    pub(super) fn matches(&self, text: &str) -> rquickjs::Result<bool> {
+    pub(super) fn matches(&self, text: &str) -> Result<bool> {
         self.test.call((This(self.regex.clone()), text))
     }
 }
@@ -264,7 +247,7 @@ pub(super) enum Segment<'js> {
 }
 
 impl<'js> Segment<'js> {
-    pub(super) fn compile(ctx: &Ctx<'js>, segment: &str) -> rquickjs::Result<Self> {
+    pub(super) fn compile(ctx: &Ctx<'js>, segment: &str) -> Result<Self> {
         Ok(match segment {
             "." => Self::Current,
             ".." => Self::Parent,
@@ -301,7 +284,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
     }
 
     /// Walks from the working directory for the brace-free `pattern`.
-    pub(super) fn walk_pattern(&mut self, pattern: &str) -> rquickjs::Result<()> {
+    pub(super) fn walk_pattern(&mut self, pattern: &str) -> Result<()> {
         let segments = pattern_segments(pattern);
         if segments.is_empty() {
             return Ok(());
@@ -309,7 +292,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
         self.segments = segments
             .iter()
             .map(|segment| Segment::compile(self.ctx, segment))
-            .collect::<rquickjs::Result<_>>()?;
+            .collect::<Result<_>>()?;
         self.globstars.clear();
         let cwd = self.cwd;
         self.walk(0, cwd, "", 0)
@@ -323,7 +306,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
         absolute: &str,
         relative: &str,
         depth: usize,
-    ) -> rquickjs::Result<()> {
+    ) -> Result<()> {
         if depth >= MAX_DEPTH {
             return Ok(());
         }
@@ -363,7 +346,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
         absolute: &str,
         relative: &str,
         depth: usize,
-    ) -> rquickjs::Result<()> {
+    ) -> Result<()> {
         let below_cwd = absolute
             .strip_prefix(self.cwd)
             .is_some_and(|rest| rest.starts_with('/'));
@@ -385,7 +368,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
         absolute: &str,
         relative: &str,
         depth: usize,
-    ) -> rquickjs::Result<()> {
+    ) -> Result<()> {
         if !self.globstars.insert((absolute.to_owned(), index)) {
             return Ok(());
         }
@@ -407,7 +390,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
         absolute: &str,
         relative: &str,
         depth: usize,
-    ) -> rquickjs::Result<()> {
+    ) -> Result<()> {
         let last = index + 1 >= self.segments.len();
         for entry in self.listing(absolute).iter() {
             if !matcher.matches(&entry.name)? {
@@ -441,10 +424,7 @@ impl<'a, 'js> GlobWalk<'a, 'js> {
     }
 }
 
-pub(super) fn read_listing(
-    ctx: &Ctx<'_>,
-    directory: &str,
-) -> rquickjs::Result<Vec<DirectoryEntry>> {
+pub(super) fn read_listing(ctx: &Ctx<'_>, directory: &str) -> Result<Vec<DirectoryEntry>> {
     let directory = path(ctx, directory.into_js(ctx)?)?;
     vfs_call(ctx, "readdir", |vfs| vfs.read_dir(&directory))
 }

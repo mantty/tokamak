@@ -4,14 +4,14 @@
 use std::sync::{Arc, Mutex};
 
 use rquickjs::class::Trace;
-use rquickjs::{Class, Ctx, JsLifetime, TypedArray};
+use rquickjs::{Class, Ctx, JsLifetime, Result, TypedArray};
 use tokamak_macros::host_function;
 
-use super::{blocking, in_bucket, owned_bytes};
+use super::module::{blocking, in_bucket, owned_bytes};
+use crate::js_interop::typed::Serde;
 use crate::storage::r2::{BodyReader, BodyWriter, Checksum};
 use crate::storage::store::text;
-use crate::sync::lock;
-use crate::typed::Serde;
+use crate::sync::mutex::lock;
 
 tokamak_macros::host_functions! {
     pub(super),
@@ -43,7 +43,7 @@ pub(crate) struct Writer {
 async fn r2_read<'js>(
     ctx: Ctx<'js>,
     reader: Class<'js, Reader>,
-) -> rquickjs::Result<Option<TypedArray<'js, u8>>> {
+) -> Result<Option<TypedArray<'js, u8>>> {
     let body = Arc::clone(&reader.borrow().body);
     let chunk = blocking(&ctx, move || {
         let mut body = lock(&body);
@@ -75,7 +75,7 @@ async fn r2_object_writer(
     binding: String,
     length: u64,
     checksum: Option<Serde<Checksum>>,
-) -> rquickjs::Result<Class<'_, Writer>> {
+) -> Result<Class<'_, Writer>> {
     let checksum = checksum.map(|checksum| checksum.0);
     let body = in_bucket(&ctx, binding, move |bucket| {
         bucket.object_writer(length, checksum)
@@ -86,11 +86,7 @@ async fn r2_object_writer(
 
 /// Resolve to a writer of a `length`-byte part body.
 #[host_function]
-async fn r2_part_writer(
-    ctx: Ctx<'_>,
-    binding: String,
-    length: u64,
-) -> rquickjs::Result<Class<'_, Writer>> {
+async fn r2_part_writer(ctx: Ctx<'_>, binding: String, length: u64) -> Result<Class<'_, Writer>> {
     let body = in_bucket(&ctx, binding, move |bucket| bucket.part_writer(length)).await?;
     writer(ctx, body)
 }
@@ -101,7 +97,7 @@ async fn r2_write<'js>(
     ctx: Ctx<'js>,
     writer: Class<'js, Writer>,
     chunk: TypedArray<'js, u8>,
-) -> rquickjs::Result<()> {
+) -> Result<()> {
     let body = Arc::clone(&writer.borrow().body);
     let bytes = owned_bytes(&ctx, &chunk)?;
     blocking(&ctx, move || {
@@ -117,14 +113,14 @@ async fn r2_write<'js>(
 /// Why a writer has no body.
 const WRITTEN: &str = "The body is already recorded";
 
-fn writer(ctx: Ctx<'_>, body: BodyWriter) -> rquickjs::Result<Class<'_, Writer>> {
+fn writer(ctx: Ctx<'_>, body: BodyWriter) -> Result<Class<'_, Writer>> {
     let body = Arc::new(Mutex::new(Some(body)));
     Class::instance(ctx, Writer { body })
 }
 
 /// The body `writer` wrote, which leaves the writer.
-pub(super) fn written(ctx: &Ctx<'_>, writer: &Class<'_, Writer>) -> rquickjs::Result<BodyWriter> {
+pub(super) fn written(ctx: &Ctx<'_>, writer: &Class<'_, Writer>) -> Result<BodyWriter> {
     lock(&writer.borrow().body)
         .take()
-        .ok_or_else(|| crate::errors::throw_message(ctx, WRITTEN))
+        .ok_or_else(|| crate::js_interop::errors::throw_message(ctx, WRITTEN))
 }

@@ -11,7 +11,7 @@ use super::error::{Error, ErrorKind, Result};
 use super::file::FileNode;
 use super::path::decoded_name;
 use super::types::{Bundle, DirectoryEntry, NodeType, Stat};
-use crate::sync::lock;
+use crate::sync::mutex::lock;
 
 #[derive(Clone)]
 pub(super) enum Node {

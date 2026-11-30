@@ -16,7 +16,7 @@ use super::checksum::hex;
 use super::failure::Failure;
 use super::metadata::{Json, ObjectMetadata};
 use super::object::{R2Object, Written, find, record, validate_key};
-use crate::sync::lock;
+use crate::sync::mutex::lock;
 
 /// An upload's states.
 const IN_PROGRESS: i64 = 0;

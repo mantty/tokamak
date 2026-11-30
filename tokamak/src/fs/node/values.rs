@@ -1,5 +1,3 @@
-#![allow(clippy::wildcard_imports)]
-
 //! Checking the values node:fs functions are called with.
 
 use super::*;
@@ -14,20 +12,12 @@ pub(super) fn is_array_buffer_view(value: &Value<'_>) -> bool {
 }
 
 /// The non-negative integer property `name` of `object`.
-pub(super) fn index_property<'js>(
-    ctx: &Ctx<'js>,
-    object: &Object<'js>,
-    name: &str,
-) -> rquickjs::Result<u64> {
+pub(super) fn index_property<'js>(ctx: &Ctx<'js>, object: &Object<'js>, name: &str) -> Result<u64> {
     Coerced::<u64>::from_js(ctx, object.get(name)?).map(|value| value.0)
 }
 
 /// `value` as `validateInteger(value, name, 0)` accepts it.
-pub(super) fn validate_integer<'js>(
-    ctx: &Ctx<'js>,
-    value: Value<'js>,
-    name: &str,
-) -> rquickjs::Result<u64> {
+pub(super) fn validate_integer<'js>(ctx: &Ctx<'js>, value: Value<'js>, name: &str) -> Result<u64> {
     let range = 0.0..=MAX_SAFE_INTEGER;
     validate_integer_range(ctx, &value, name, range, ">= 0 && <= 9007199254740991")
 }
@@ -36,7 +26,7 @@ pub(super) fn validate_integer<'js>(
 pub(super) fn optional_position<'js>(
     ctx: &Ctx<'js>,
     value: Option<Value<'js>>,
-) -> rquickjs::Result<Option<Value<'js>>> {
+) -> Result<Option<Value<'js>>> {
     defined(value).map_or(Ok(None), |value| validate_position(ctx, value, "position"))
 }
 
@@ -46,7 +36,7 @@ pub(super) fn validate_position<'js>(
     ctx: &Ctx<'js>,
     value: Value<'js>,
     name: &str,
-) -> rquickjs::Result<Option<Value<'js>>> {
+) -> Result<Option<Value<'js>>> {
     if value.is_null() {
         return Ok(None);
     }
@@ -54,14 +44,8 @@ pub(super) fn validate_position<'js>(
         return Ok(Some(value));
     }
     if !value.is_number() {
-        return Err(throw_type_error(
-            ctx,
-            "ERR_INVALID_ARG_TYPE",
-            &format!(
-                "The \"{name}\" {} must be of type bigint or one of integer or null",
-                argument_kind(name)
-            ),
-        ));
+        let expected = "of type bigint or one of integer or null";
+        return Err(invalid_arg_type(ctx, name, expected));
     }
     validate_uint32(ctx, &value, name)?;
     Ok(Some(value))
@@ -69,11 +53,7 @@ pub(super) fn validate_position<'js>(
 
 /// `value` as `validateUint32(value, name)` accepts it, which converts a
 /// non-number to a number first and so throws for a bigint or symbol.
-pub(super) fn validate_uint32<'js>(
-    ctx: &Ctx<'js>,
-    value: &Value<'js>,
-    name: &str,
-) -> rquickjs::Result<u32> {
+pub(super) fn validate_uint32<'js>(ctx: &Ctx<'js>, value: &Value<'js>, name: &str) -> Result<u32> {
     if !value.is_number() {
         Coerced::<f64>::from_js(ctx, value.clone())?;
     }
@@ -87,7 +67,7 @@ pub(super) fn validate_uint32<'js>(
 }
 
 /// The file descriptor `value` names, as `getValidatedFd` accepts it.
-pub(super) fn descriptor_value<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<u32> {
+pub(super) fn descriptor_value<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<u32> {
     let range = 0.0..=f64::from(i32::MAX);
     validate_integer_range(ctx, &value, "fd", range, ">= 0 && <= 2147483647")
 }
@@ -99,16 +79,9 @@ pub(super) fn validate_integer_range<'js, T: TryFrom<i64>>(
     name: &str,
     range: std::ops::RangeInclusive<f64>,
     text: &str,
-) -> rquickjs::Result<T> {
+) -> Result<T> {
     let Some(number) = value.as_number() else {
-        return Err(throw_type_error(
-            ctx,
-            "ERR_INVALID_ARG_TYPE",
-            &format!(
-                "The \"{name}\" {} must be of type number",
-                argument_kind(name)
-            ),
-        ));
+        return Err(invalid_arg_type(ctx, name, "of type number"));
     };
     if !is_integer(number) {
         return Err(out_of_range(ctx, name, "an integer"));
@@ -118,16 +91,6 @@ pub(super) fn validate_integer_range<'js, T: TryFrom<i64>>(
     }
     let integer = Coerced::<i64>::from_js(ctx, value.clone())?.0;
     T::try_from(integer).map_err(|_| out_of_range(ctx, name, text))
-}
-
-/// How Node.js error messages name `name`: "property" for a dotted name such
-/// as `options.offset`, "argument" otherwise.
-pub(super) fn argument_kind(name: &str) -> &'static str {
-    if name.contains('.') {
-        "property"
-    } else {
-        "argument"
-    }
 }
 
 pub(super) fn is_integer(number: f64) -> bool {
@@ -155,7 +118,7 @@ pub(super) fn defined(value: Option<Value<'_>>) -> Option<Value<'_>> {
     value.filter(|value| !value.is_null() && !value.is_undefined())
 }
 
-pub(super) fn numeric_u32<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<u32> {
+pub(super) fn numeric_u32<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<u32> {
     let value = Coerced::<i64>::from_js(ctx, value)?.0;
     u32::try_from(value).map_err(|_| Exception::throw_range(ctx, "value is out of range"))
 }
@@ -169,11 +132,7 @@ pub(super) fn argument<'js>(ctx: &Ctx<'js>, args: &[Value<'js>], index: usize) -
 
 /// `value[name]`, which throws for `null` and `undefined`. Of the primitives,
 /// only a string has a property a read asks for: its `length`.
-pub(super) fn property<'js>(
-    ctx: &Ctx<'js>,
-    value: &Value<'js>,
-    name: &str,
-) -> rquickjs::Result<Value<'js>> {
+pub(super) fn property<'js>(ctx: &Ctx<'js>, value: &Value<'js>, name: &str) -> Result<Value<'js>> {
     if let Some(object) = value.as_object() {
         return object.get(name);
     }
@@ -191,14 +150,14 @@ pub(super) fn property<'js>(
 }
 
 /// Whether `value instanceof Number`.
-pub(super) fn is_number_object<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<bool> {
+pub(super) fn is_number_object<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Result<bool> {
     let number: Value = ctx.globals().get("Number")?;
     Ok(value
         .as_object()
         .is_some_and(|object| object.is_instance_of(&number)))
 }
 
-pub(super) fn validate_mode<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<()> {
+pub(super) fn validate_mode<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<()> {
     if value.is_number() {
         let mode: Coerced<i64> = Coerced::from_js(ctx, value)?;
         if (0..=i64::from(u32::MAX)).contains(&*mode) {

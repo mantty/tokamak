@@ -1,8 +1,6 @@
 //! The data and positions of `node:fs` writes, read from their arguments as
 //! workerd reads them.
 
-#![allow(clippy::wildcard_imports)]
-
 use super::*;
 
 /// A write's data, the bytes of each view it writes and the position to write
@@ -21,8 +19,8 @@ pub(super) fn write_request<'js>(
     ctx: &Ctx<'js>,
     value: Value<'js>,
     args: Vec<Value<'js>>,
-    string_write: fn(&Ctx<'js>, Value<'js>, Vec<Value<'js>>) -> rquickjs::Result<WriteRequest<'js>>,
-) -> rquickjs::Result<WriteRequest<'js>> {
+    string_write: fn(&Ctx<'js>, Value<'js>, Vec<Value<'js>>) -> Result<WriteRequest<'js>>,
+) -> Result<WriteRequest<'js>> {
     if value.is_string() {
         string_write(ctx, value, args)
     } else {
@@ -35,7 +33,7 @@ pub(super) fn sync_string_write<'js>(
     ctx: &Ctx<'js>,
     value: Value<'js>,
     args: Vec<Value<'js>>,
-) -> rquickjs::Result<WriteRequest<'js>> {
+) -> Result<WriteRequest<'js>> {
     let mut args = args.into_iter();
     let position = optional_position(ctx, args.next())?;
     let encoding = args
@@ -56,7 +54,7 @@ pub(super) fn callback_string_write<'js>(
     ctx: &Ctx<'js>,
     value: Value<'js>,
     mut args: Vec<Value<'js>>,
-) -> rquickjs::Result<WriteRequest<'js>> {
+) -> Result<WriteRequest<'js>> {
     let encoding = match args.get_mut(1) {
         Some(encoding) if encoding.is_string() => {
             std::mem::replace(encoding, Value::new_undefined(ctx.clone()))
@@ -72,7 +70,7 @@ pub(super) fn file_handle_string_write<'js>(
     ctx: &Ctx<'js>,
     value: Value<'js>,
     args: Vec<Value<'js>>,
-) -> rquickjs::Result<WriteRequest<'js>> {
+) -> Result<WriteRequest<'js>> {
     let encoding = args
         .get(1)
         .cloned()
@@ -85,7 +83,7 @@ pub(super) fn vector_write<'js>(
     ctx: &Ctx<'js>,
     buffers: Value<'js>,
     position: Option<Value<'js>>,
-) -> rquickjs::Result<WriteRequest<'js>> {
+) -> Result<WriteRequest<'js>> {
     let views = buffer_views(ctx, &buffers)?;
     let position = position.map_or(Ok(None), |position| {
         validate_position(ctx, position, "position")
@@ -94,22 +92,19 @@ pub(super) fn vector_write<'js>(
         buffers: views
             .iter()
             .map(|view| view_bytes(ctx, view))
-            .collect::<rquickjs::Result<_>>()?,
+            .collect::<Result<_>>()?,
         data: buffers,
         position,
     })
 }
 
 /// The views in `buffers`, as `validateBufferArray` accepts them.
-pub(super) fn buffer_views<'js>(
-    ctx: &Ctx<'js>,
-    buffers: &Value<'js>,
-) -> rquickjs::Result<Vec<Value<'js>>> {
+pub(super) fn buffer_views<'js>(ctx: &Ctx<'js>, buffers: &Value<'js>) -> Result<Vec<Value<'js>>> {
     let views: Vec<Value> = buffers
         .as_array()
         .ok_or_else(|| invalid_buffers(ctx))?
         .iter()
-        .collect::<rquickjs::Result<_>>()?;
+        .collect::<Result<_>>()?;
     if !views.iter().all(is_array_buffer_view) {
         return Err(invalid_buffers(ctx));
     }
@@ -121,7 +116,7 @@ pub(super) fn buffer_views<'js>(
 pub(super) fn file_position<'js>(
     ctx: &Ctx<'js>,
     position: Option<Value<'js>>,
-) -> rquickjs::Result<Option<u64>> {
+) -> Result<Option<u64>> {
     let Some(position) = position else {
         return Ok(None);
     };
@@ -146,7 +141,7 @@ pub(super) fn view_write<'js>(
     ctx: &Ctx<'js>,
     value: Value<'js>,
     args: Vec<Value<'js>>,
-) -> rquickjs::Result<WriteRequest<'js>> {
+) -> Result<WriteRequest<'js>> {
     if !is_array_buffer_view(&value) {
         return Err(invalid_bytes(ctx, "buffer"));
     }
@@ -177,7 +172,7 @@ pub(super) fn view_write<'js>(
 /// `None` when it takes its default.
 pub(super) fn write_fields(
     args: Vec<Value<'_>>,
-) -> rquickjs::Result<(Option<Value<'_>>, Option<Value<'_>>, Option<Value<'_>>)> {
+) -> Result<(Option<Value<'_>>, Option<Value<'_>>, Option<Value<'_>>)> {
     let mut args = args.into_iter();
     let first = args.next();
     let Some(options) = first
@@ -201,7 +196,7 @@ pub(super) fn file_view<'js>(
     ctx: &Ctx<'js>,
     data: Value<'js>,
     options: Option<&Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     check_encoding(ctx, options, EncodingCheck::NullRejected)?;
     if is_array_buffer_view(&data) {
         return Ok(data);
@@ -214,7 +209,7 @@ pub(super) fn file_view<'js>(
 }
 
 /// The bytes `view` covers, with none when its buffer is detached.
-pub(super) fn attached_bytes<'js>(ctx: &Ctx<'js>, view: &Value<'js>) -> rquickjs::Result<Vec<u8>> {
+pub(super) fn attached_bytes<'js>(ctx: &Ctx<'js>, view: &Value<'js>) -> Result<Vec<u8>> {
     // A detached view's length is 0.
     if index_property(ctx, &Object::from_value(view.clone())?, "byteLength")? == 0 {
         return Ok(Vec::new());
@@ -223,7 +218,7 @@ pub(super) fn attached_bytes<'js>(ctx: &Ctx<'js>, view: &Value<'js>) -> rquickjs
 }
 
 /// The bytes `view` covers.
-pub(super) fn view_bytes<'js>(ctx: &Ctx<'js>, view: &Value<'js>) -> rquickjs::Result<Vec<u8>> {
+pub(super) fn view_bytes<'js>(ctx: &Ctx<'js>, view: &Value<'js>) -> Result<Vec<u8>> {
     let view = Object::from_value(view.clone())?;
     let offset = index_property(ctx, &view, "byteOffset")?;
     let length = index_property(ctx, &view, "byteLength")?;
@@ -236,7 +231,7 @@ pub(super) fn buffer_range<'js>(
     buffer: &Value<'js>,
     offset: u64,
     length: u64,
-) -> rquickjs::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let buffer_object = Object::from_value(buffer.clone())?;
     let available = index_property(ctx, &buffer_object, "byteLength")?
         .checked_sub(offset)
@@ -257,7 +252,7 @@ pub(super) fn encoded<'js>(
     ctx: &Ctx<'js>,
     text: Value<'js>,
     encoding: Value<'js>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let class = buffer_class(ctx)?;
     let from: Function = class.get("from")?;
     from.call((This(class), text, encoding))
@@ -268,7 +263,7 @@ pub(super) fn validate_hex_length<'js>(
     ctx: &Ctx<'js>,
     text: &Value<'js>,
     encoding: &Value<'js>,
-) -> rquickjs::Result<()> {
+) -> Result<()> {
     let hex = encoding
         .as_string()
         .map(rquickjs::String::to_string)
@@ -286,19 +281,10 @@ pub(super) fn validate_hex_length<'js>(
 }
 
 pub(super) fn invalid_bytes(ctx: &Ctx<'_>, name: &str) -> rquickjs::Error {
-    throw_type_error(
-        ctx,
-        "ERR_INVALID_ARG_TYPE",
-        &format!(
-            "The \"{name}\" argument must be of type string or an instance of Buffer, TypedArray, or DataView"
-        ),
-    )
+    let expected = "of type string or an instance of Buffer, TypedArray, or DataView";
+    invalid_arg_type(ctx, name, expected)
 }
 
 pub(super) fn invalid_buffers(ctx: &Ctx<'_>) -> rquickjs::Error {
-    throw_type_error(
-        ctx,
-        "ERR_INVALID_ARG_TYPE",
-        "The \"buffer\" argument must be an instance of ArrayBufferView[]",
-    )
+    invalid_arg_type(ctx, "buffer", "an instance of ArrayBufferView[]")
 }

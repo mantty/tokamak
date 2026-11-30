@@ -54,7 +54,7 @@ Proven empirically against stock quickjs before patching.
 This is what makes `AsyncLocalStorage` propagate a store across `await` within a
 request. `JS_GetAsyncContext` returns an owned value; `JS_SetAsyncContext` borrows
 its argument and retains its own reference. Bound in
-`tokamak/src/globals/async_context.rs`. No bytecode-format or public-API change.
+`tokamak/src/globals/web.rs`. No bytecode-format or public-API change.
 
 ### 2. `JS_GetClassName` returns the class-name atom, not the class-id
 
@@ -65,7 +65,7 @@ its argument and retains its own reference. Bound in
 `.class_name`), returning a meaningless atom. Class IDs are not exposed through the
 `rquickjs-sys` bindings, so the "engine class of an object" — needed by
 `structuredClone` to classify built-ins without tripping user getters
-(`tokamak/src/globals/objects.rs`) — cannot be reconstructed in Rust. A genuine
+(`tokamak/src/globals/web.rs`) — cannot be reconstructed in Rust. A genuine
 upstream bug with no external workaround.
 
 ### 3. External-buffer `transfer`/`resize` without a crash
@@ -148,7 +148,7 @@ no build needs `libclang`, the build is deterministic, and the crate's
 These bindings are generated from the **pristine** header, so they exclude the
 four TOKAMAK declarations above and stay shape-compatible with the crate's own
 host bindings. Rust reaches the patched functions through hand-written `extern`
-blocks in `tokamak/src/globals/{async_context,buffers}.rs`, not these bindings.
+blocks in `tokamak/src/globals/{web,buffers}.rs`, not these bindings.
 
 To regenerate them (only needed when a version bump changes the pristine header):
 temporarily restore the pristine `quickjs/quickjs.h`, then for each target run

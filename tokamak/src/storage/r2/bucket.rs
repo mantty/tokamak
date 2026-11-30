@@ -15,7 +15,7 @@ use super::checksum::Checksum;
 use super::failure::Failure;
 use super::object::{R2Object, Written, find, record, validate_key};
 use super::requests::{GetRequest, PutRequest, meets};
-use crate::sync::lock;
+use crate::sync::mutex::lock;
 
 /// Objects by key, uploads in progress or finished, and the parts uploaded
 /// to uploads in progress.

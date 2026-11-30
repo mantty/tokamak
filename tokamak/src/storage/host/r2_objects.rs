@@ -2,15 +2,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use rquickjs::{Class, Ctx, IntoJs};
+use rquickjs::{Class, Ctx, IntoJs, Result};
 use tokamak_macros::{JsType, host_function};
 
+use super::module::{in_bucket, now_milliseconds};
 use super::r2::{Reader, Writer, written};
-use super::{in_bucket, now_milliseconds};
+use crate::js_interop::typed::Serde;
 use crate::storage::r2::{
     BodyReader, GetRequest, ListRequest, Listing, PutRequest, R2Object, Read,
 };
-use crate::typed::Serde;
 
 tokamak_macros::host_functions! {
     pub(super),
@@ -23,11 +23,7 @@ tokamak_macros::host_functions! {
 
 /// Resolve to the metadata of the object `key`, or undefined.
 #[host_function]
-async fn r2_head(
-    ctx: Ctx<'_>,
-    binding: String,
-    key: String,
-) -> rquickjs::Result<Option<Serde<R2Object>>> {
+async fn r2_head(ctx: Ctx<'_>, binding: String, key: String) -> Result<Option<Serde<R2Object>>> {
     in_bucket(&ctx, binding, move |bucket| {
         Ok(bucket.head(&key)?.map(Serde))
     })
@@ -51,7 +47,7 @@ pub(crate) struct ObjectBody<'js> {
 }
 
 impl<'js> ObjectBody<'js> {
-    fn new(ctx: &Ctx<'js>, body: BodyReader) -> rquickjs::Result<Self> {
+    fn new(ctx: &Ctx<'js>, body: BodyReader) -> Result<Self> {
         let length = body.remaining();
         let body = Arc::new(Mutex::new(Some(body)));
         Ok(Self {
@@ -69,7 +65,7 @@ async fn r2_get(
     binding: String,
     key: String,
     request: Serde<GetRequest>,
-) -> rquickjs::Result<Option<ObjectRead<'_>>> {
+) -> Result<Option<ObjectRead<'_>>> {
     let read = in_bucket(&ctx, binding, move |bucket| bucket.get(&key, &request.0)).await?;
     let (object, body) = match read {
         None => return Ok(None),
@@ -92,7 +88,7 @@ async fn r2_put<'js>(
     key: String,
     writer: Class<'js, Writer>,
     request: Serde<PutRequest>,
-) -> rquickjs::Result<Option<Serde<R2Object>>> {
+) -> Result<Option<Serde<R2Object>>> {
     let body = written(&ctx, &writer)?;
     in_bucket(&ctx, binding, move |bucket| {
         let object = bucket.put(&key, body.finish()?, &request.0, now_milliseconds())?;
@@ -102,7 +98,7 @@ async fn r2_put<'js>(
 }
 
 #[host_function]
-async fn r2_delete(ctx: Ctx<'_>, binding: String, keys: Vec<String>) -> rquickjs::Result<()> {
+async fn r2_delete(ctx: Ctx<'_>, binding: String, keys: Vec<String>) -> Result<()> {
     in_bucket(&ctx, binding, move |bucket| bucket.delete(&keys)).await
 }
 
@@ -112,7 +108,7 @@ async fn r2_list(
     ctx: Ctx<'_>,
     binding: String,
     request: Serde<ListRequest>,
-) -> rquickjs::Result<Serde<Listing>> {
+) -> Result<Serde<Listing>> {
     in_bucket(&ctx, binding, move |bucket| {
         bucket.list(&request.0).map(Serde)
     })

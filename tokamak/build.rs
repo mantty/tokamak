@@ -6,7 +6,7 @@ use std::process::Command;
 
 use walkdir::WalkDir;
 
-include!("src/compiler.rs");
+include!("src/package/compiler.rs");
 
 /// The script that removes the types from TypeScript modules.
 const STRIP_TYPES: &str = "../scripts/strip-types.mts";
@@ -24,7 +24,7 @@ const PLUGIN_MODULES: [&str; 4] = [
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/compiler.rs");
+    println!("cargo:rerun-if-changed=src/package/compiler.rs");
     let target_os = env::var("CARGO_CFG_TARGET_OS")?;
     if env::var_os("CARGO_FEATURE_NATIVE").is_some() {
         compile_builtins()?;

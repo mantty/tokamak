@@ -13,10 +13,9 @@ use super::d1::{D1Database, Migrations};
 use super::kv::KvNamespace;
 use super::r2::R2Bucket;
 use super::store::{Location, Open, remove_entries, text};
-use crate::package::PackageLayout;
-use crate::package::{Backup, StorageBinding, store_id_problem};
-use crate::storage_part::StorageDirectories;
-use crate::sync::lock;
+use crate::package::format::{Backup, PackageLayout, StorageBinding, store_id_problem};
+use crate::sync::mutex::lock;
+use crate::worker::storage_part::StorageDirectories;
 
 /// The stores a packaged app's bindings name, each opened on first use.
 #[derive(Debug)]

@@ -3,10 +3,10 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
-use rquickjs::{Ctx, IntoJs, Value, qjs};
+use rquickjs::{Ctx, IntoJs, Result, Value, qjs};
 use tokamak_macros::host_function;
 
-use crate::errors::checked;
+use crate::js_interop::errors::checked;
 
 unsafe extern "C" {
     fn JS_CloneSharedArrayBuffer(ctx: *mut qjs::JSContext, source: qjs::JSValue) -> qjs::JSValue;
@@ -23,13 +23,13 @@ unsafe extern "C" {
 pub(crate) struct AnyArrayBuffer<'js>(pub(crate) Value<'js>);
 
 impl<'js> IntoJs<'js> for AnyArrayBuffer<'js> {
-    fn into_js(self, _: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+    fn into_js(self, _: &Ctx<'js>) -> Result<Value<'js>> {
         Ok(self.0)
     }
 }
 
-impl crate::typescript::JsType for AnyArrayBuffer<'_> {
-    fn typescript(_: &mut crate::typescript::Types) -> String {
+impl crate::typescript_types::JsType for AnyArrayBuffer<'_> {
+    fn typescript(_: &mut crate::typescript_types::Types) -> String {
         "ArrayBufferLike".to_owned()
     }
 }
@@ -45,10 +45,7 @@ pub(crate) struct ViewParts<'js> {
     tracking: bool,
 }
 
-pub(crate) fn view_parts<'js>(
-    ctx: &Ctx<'js>,
-    value: &Value<'js>,
-) -> rquickjs::Result<ViewParts<'js>> {
+pub(crate) fn view_parts<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Result<ViewParts<'js>> {
     let (mut offset, mut length, mut tracking) = (0, 0, false);
     // SAFETY: The engine validates the view and returns an owned buffer value.
     // Metadata outputs point to live variables with C size_t/bool layouts.
@@ -74,10 +71,7 @@ pub(crate) fn view_parts<'js>(
 
 #[allow(clippy::needless_pass_by_value)]
 #[host_function]
-pub(super) fn array_buffer_view<'js>(
-    ctx: Ctx<'js>,
-    value: Value<'js>,
-) -> rquickjs::Result<ViewParts<'js>> {
+pub(crate) fn array_buffer_view<'js>(ctx: Ctx<'js>, value: Value<'js>) -> Result<ViewParts<'js>> {
     view_parts(&ctx, &value)
 }
 
@@ -135,7 +129,7 @@ unsafe extern "C" fn release(_opaque: *mut c_void, data: *mut c_void) {
     }
 }
 
-pub(super) fn install(ctx: &Ctx<'_>) {
+pub(crate) fn install(ctx: &Ctx<'_>) {
     let functions = qjs::JSSharedArrayBufferFunctions {
         sab_alloc: Some(allocate),
         sab_free: Some(release),
@@ -154,11 +148,11 @@ pub(super) fn install(ctx: &Ctx<'_>) {
 
 #[allow(clippy::needless_pass_by_value)]
 #[host_function]
-pub(super) fn clone_array_buffer<'js>(
+pub(crate) fn clone_array_buffer<'js>(
     ctx: Ctx<'js>,
     value: Value<'js>,
     shared: bool,
-) -> rquickjs::Result<AnyArrayBuffer<'js>> {
+) -> Result<AnyArrayBuffer<'js>> {
     if shared {
         // SAFETY: Source and destination belong to the same runtime. The engine
         // validates the class and retains the shared backing store descriptor.
@@ -223,14 +217,14 @@ mod tests {
     }
 
     #[test]
-    fn shared_clones_keep_views_alive_and_release_once_after_cycles() -> rquickjs::Result<()> {
+    fn shared_clones_keep_views_alive_and_release_once_after_cycles() -> Result<()> {
         let counts = Allocations {
             allocated: AtomicUsize::new(0),
             released: AtomicUsize::new(0),
         };
         let runtime = Runtime::new()?;
         let context = Context::full(&runtime)?;
-        context.with(|ctx| -> rquickjs::Result<()> {
+        context.with(|ctx| -> Result<()> {
             let functions = qjs::JSSharedArrayBufferFunctions {
                 sab_alloc: Some(counted_allocate),
                 sab_free: Some(counted_release),
@@ -264,7 +258,7 @@ mod tests {
         })?;
         runtime.run_gc();
         assert_eq!(counts.released.load(Ordering::Relaxed), 0);
-        context.with(|ctx| -> rquickjs::Result<()> {
+        context.with(|ctx| -> Result<()> {
             assert!(ctx.eval::<bool, _>(
                 r"
                 copy.grow(8);

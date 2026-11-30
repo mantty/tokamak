@@ -31,3 +31,15 @@ pub fn bundle_file(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<Vec<u8>> {
     with_vfs(ctx, |vfs| vfs.read_file(&format!("/bundle/{name}")))?
         .map_err(|error| rquickjs::Error::new_loading_message(name, error.to_string()))
 }
+
+/// Adds the host types that `fs/node`'s TypeScript modules use to `types`.
+#[cfg(test)]
+pub(crate) fn declare_types(types: &mut crate::typescript_types::Types) {
+    use super::file_handle::FileHandleState;
+    use super::javascript_objects::{DirEntryRecord, StatRecord};
+    use crate::typescript_types::JsType;
+
+    <rquickjs::Class<'_, FileHandleState>>::typescript(types);
+    DirEntryRecord::typescript(types);
+    StatRecord::typescript(types);
+}

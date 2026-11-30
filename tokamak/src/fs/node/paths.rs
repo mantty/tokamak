@@ -1,5 +1,3 @@
-#![allow(clippy::wildcard_imports)]
-
 //! The paths and descriptors node:fs functions are given.
 
 use super::*;
@@ -8,23 +6,26 @@ use super::*;
 /// against the working directory, or a `file:` URL, spelled as names are
 /// stored. Like workerd, it keeps the URL's empty segments, including a
 /// trailing slash, and allows at most 4096 bytes and 48 slashes.
-pub(super) fn path<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<String> {
+pub(super) fn path<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<String> {
     let url = path_url(ctx, value)?;
     if url.scheme() != "file" {
         return Err(Exception::throw_type(ctx, "File path must be a file: URL"));
     }
     if url.host_str().is_some_and(|host| !host.is_empty()) {
-        return Err(crate::errors::throw_message(
+        return Err(crate::js_interop::errors::throw_message(
             ctx,
             "File path must not have a host",
         ));
     }
     let path = stored_path(url);
     if path.len() > MAX_PATH_LENGTH {
-        return Err(crate::errors::throw_message(ctx, "File path is too long"));
+        return Err(crate::js_interop::errors::throw_message(
+            ctx,
+            "File path is too long",
+        ));
     }
     if path.matches('/').count() > MAX_PATH_SEGMENTS {
-        return Err(crate::errors::throw_message(
+        return Err(crate::js_interop::errors::throw_message(
             ctx,
             "File path has too many segments",
         ));
@@ -33,7 +34,7 @@ pub(super) fn path<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<S
 }
 
 /// The `file:` URL a path argument names, resolved as workerd resolves it.
-pub(super) fn path_url<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Url> {
+pub(super) fn path_url<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Url> {
     let invalid = |_| Exception::throw_type(ctx, "Invalid URL");
     if let Some(url) = url_object(ctx, &value)? {
         return Url::parse(&url.get::<_, String>("href")?).map_err(invalid);
@@ -61,7 +62,7 @@ pub(super) fn path_url<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Resu
 }
 
 /// The text of a string or `Buffer` path.
-pub(super) fn path_text<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<String> {
+pub(super) fn path_text<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Result<String> {
     if let Some(text) = value.as_string() {
         return text.to_string();
     }
@@ -71,18 +72,12 @@ pub(super) fn path_text<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Re
         let bytes = attached_bytes(ctx, value)?;
         return Ok(String::from_utf8_lossy(&bytes).into_owned());
     }
-    Err(throw_type_error(
-        ctx,
-        "ERR_INVALID_ARG_TYPE",
-        "The \"path\" argument must be of type string or an instance of Buffer or URL",
-    ))
+    let expected = "of type string or an instance of Buffer or URL";
+    Err(invalid_arg_type(ctx, "path", expected))
 }
 
 /// `value` when it is a `URL`.
-pub(super) fn url_object<'js>(
-    ctx: &Ctx<'js>,
-    value: &Value<'js>,
-) -> rquickjs::Result<Option<Object<'js>>> {
+pub(super) fn url_object<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Result<Option<Object<'js>>> {
     let url: Option<Value> = ctx.globals().get("URL")?;
     Ok(match (value.as_object(), url) {
         (Some(object), Some(url)) if object.is_instance_of(&url) => Some(object.clone()),
@@ -116,7 +111,7 @@ pub(super) enum PathOrFd {
     Fd(u32),
 }
 
-pub(super) fn path_or_fd<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<PathOrFd> {
+pub(super) fn path_or_fd<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<PathOrFd> {
     if value.is_number() {
         return descriptor_value(ctx, value).map(PathOrFd::Fd);
     }
@@ -131,7 +126,7 @@ pub(super) fn require_path(
     follow_symlinks: bool,
     syscall: &str,
     reported: Option<&str>,
-) -> rquickjs::Result<()> {
+) -> Result<()> {
     checked_path(ctx, syscall, reported, |vfs| {
         let stat = if follow_symlinks {
             vfs.stat(path)
@@ -150,7 +145,7 @@ pub(super) fn checked_path<T>(
     syscall: &str,
     reported: Option<&str>,
     operation: impl FnOnce(&mut VirtualFileSystem) -> VfsResult<T>,
-) -> rquickjs::Result<T> {
+) -> Result<T> {
     with_vfs(ctx, operation)?.or_else(|error| {
         if error.kind() == ErrorKind::NotFound {
             return Err(throw_syscall_error(
@@ -166,7 +161,7 @@ pub(super) fn checked_path<T>(
 
 /// The `pathname` of `input`, by which workerd's `lchown` and callback
 /// `chown` name a missing path: undefined unless `input` is a URL.
-pub(super) fn url_pathname(input: &Value<'_>) -> rquickjs::Result<Option<String>> {
+pub(super) fn url_pathname(input: &Value<'_>) -> Result<Option<String>> {
     match input.as_object() {
         Some(object) => object.get("pathname"),
         None => Ok(None),
@@ -174,17 +169,13 @@ pub(super) fn url_pathname(input: &Value<'_>) -> rquickjs::Result<Option<String>
 }
 
 /// Whether `path` names something, following symbolic links.
-pub(super) fn path_exists(ctx: &Ctx<'_>, path: &str) -> rquickjs::Result<bool> {
+pub(super) fn path_exists(ctx: &Ctx<'_>, path: &str) -> Result<bool> {
     with_vfs(ctx, |vfs| vfs.stat(path).is_ok())
 }
 
 /// Fails unless `path` exists, as workerd's `setLastModified` reports it:
 /// a missing path in `utimes` naming it, and other failures in `futimes`.
-pub(super) fn require_times_path(
-    ctx: &Ctx<'_>,
-    path: &str,
-    follow_symlinks: bool,
-) -> rquickjs::Result<()> {
+pub(super) fn require_times_path(ctx: &Ctx<'_>, path: &str, follow_symlinks: bool) -> Result<()> {
     let result = with_vfs(ctx, |vfs| {
         if follow_symlinks {
             vfs.stat(path)

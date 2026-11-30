@@ -1,5 +1,5 @@
 use super::messages::Streams;
-use crate::requests::Lifetime;
+use crate::request_model::handler::Lifetime;
 use std::sync::Arc;
 
 /// Outbound calls belong to their invoking worker, including its waitUntil work.

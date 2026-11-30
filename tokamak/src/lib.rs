@@ -10,45 +10,19 @@
 // resolve here as they do in crates that depend on it.
 extern crate self as tokamak;
 
-#[cfg(all(feature = "native", target_os = "android"))]
-mod android_jni;
-#[cfg(all(feature = "native", target_vendor = "apple"))]
-mod apple_ffi;
+pub mod native_protocol;
+mod package;
+pub mod typescript_types;
+mod worker;
+
 #[cfg(feature = "native")]
-mod assets;
-#[cfg(all(
-    feature = "native",
-    any(target_os = "android", target_vendor = "apple")
-))]
-mod bridge;
+mod compression;
 #[cfg(feature = "native")]
-mod cache;
+mod crypto;
 #[cfg(feature = "native")]
-mod cancellation;
+mod development;
 #[cfg(feature = "native")]
-mod cert_validation;
-#[cfg(feature = "native")]
-mod certificates;
-#[cfg(feature = "native")]
-mod challenge;
-mod compiler;
-#[cfg(feature = "native")]
-mod config;
-#[cfg(feature = "native")]
-mod dev_proxy;
-#[cfg(feature = "native")]
-mod dev_socket;
-#[cfg(feature = "native")]
-mod dispatcher;
-pub mod entry_points;
-#[cfg(feature = "native")]
-mod error;
-#[cfg(feature = "native")]
-mod errors;
-#[cfg(feature = "native")]
-mod event;
-#[cfg(feature = "native")]
-mod event_loop;
+mod embedding;
 #[cfg(feature = "native")]
 mod fs;
 #[cfg(feature = "native")]
@@ -56,83 +30,54 @@ mod gateway;
 #[cfg(feature = "native")]
 mod globals;
 #[cfg(feature = "native")]
-mod http_client;
+mod host_module;
 #[cfg(feature = "native")]
-mod lifecycle_events;
+mod intl;
 #[cfg(feature = "native")]
-mod linked;
-#[cfg(feature = "native")]
-mod modules;
-pub mod native_protocol;
+mod js_interop;
 #[cfg(feature = "native")]
 mod network;
-mod package;
-mod packaging;
 #[cfg(feature = "native")]
-mod plugin_calls;
+mod plugins;
 #[cfg(feature = "native")]
-mod plugin_handler;
-mod quickjs;
-#[cfg(feature = "native")]
-mod requests;
-#[cfg(all(test, feature = "native"))]
-mod runtime_contract_tests;
-#[cfg(feature = "native")]
-mod runtime_modules;
-#[cfg(feature = "native")]
-mod server;
+mod request_model;
 #[cfg(feature = "native")]
 mod services;
 #[cfg(feature = "native")]
-mod startup;
+mod shell_interface;
 #[cfg(feature = "native")]
 mod storage;
 #[cfg(feature = "native")]
-mod storage_part;
-#[cfg(feature = "native")]
 mod sync;
 #[cfg(feature = "native")]
-mod tasks;
-#[cfg(all(test, feature = "native"))]
-mod tests;
-#[cfg(feature = "native")]
-mod typed;
-#[cfg(feature = "native")]
-pub use config::DevProxyConfig;
-#[cfg(feature = "native")]
-pub use server::{Config, DevelopmentConfig, Runtime};
-#[cfg(feature = "native")]
-mod readiness;
-#[cfg(feature = "native")]
 mod tls;
-#[cfg(feature = "native")]
-mod transport;
-pub mod typescript;
-#[cfg(feature = "native")]
-mod websocket_frames;
-#[cfg(feature = "native")]
-mod worker_bundle;
 
 #[cfg(feature = "native")]
-pub use certificates::{Certificates, Error as CertificateError};
+pub use embedding::error::{Error, Result};
 #[cfg(feature = "native")]
-pub use challenge::{Challenge, Decision};
+pub use embedding::server::{Config, DevelopmentConfig, Runtime};
 #[cfg(feature = "native")]
-pub use error::{Error, Result};
+pub use shell_interface::challenge::{Challenge, Decision};
 #[cfg(feature = "native")]
-pub use event::Event;
-pub use package::{
-    AssetManifest, Backup, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout,
-    ServiceBinding, StorageBinding, WorkerEnvironment, WorkerManifest, store_id_problem,
-};
-pub use packaging::{
+pub use shell_interface::config::DevProxyConfig;
+#[cfg(feature = "native")]
+pub use shell_interface::event::Event;
+#[cfg(feature = "native")]
+pub use shell_interface::plugin_handler::{PluginHandler, PluginReply};
+#[cfg(feature = "native")]
+pub use tls::certificates::{Certificates, Error as CertificateError};
+
+pub use package::entry_points;
+pub use package::files::{
     Error as BundleError, has_handler, read_asset_manifest, read_worker_manifest,
     read_worker_module, write_asset_manifest, write_worker, write_worker_environment,
 };
-#[cfg(feature = "native")]
-pub use plugin_handler::{PluginHandler, PluginReply};
-pub use quickjs::Error as QuickJsError;
-pub use quickjs::compile_module;
+pub use package::format::{
+    AssetManifest, Backup, HtmlHandling, ModuleType, NotFoundHandling, PackageLayout,
+    ServiceBinding, StorageBinding, WorkerEnvironment, WorkerManifest, store_id_problem,
+};
+pub use worker::quickjs::Error as QuickJsError;
+pub use worker::quickjs::compile_module;
 
 /// Return the URL a shell's `WebView` loads.
 #[must_use]

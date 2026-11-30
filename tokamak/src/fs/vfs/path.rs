@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use super::error::{Error, ErrorKind, Result};
 use super::types::{MAX_FILE_SIZE, MAX_PATH_LENGTH, MAX_PATH_SEGMENTS};
-use crate::sync::lock;
+use crate::sync::mutex::lock;
 
 pub(super) fn absolute_components(path: &str) -> Result<Vec<String>> {
     if !path.starts_with('/') {

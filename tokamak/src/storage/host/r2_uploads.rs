@@ -1,12 +1,12 @@
 //! The R2 binding's host functions for multipart uploads.
 
-use rquickjs::{Class, Ctx};
+use rquickjs::{Class, Ctx, Result};
 use tokamak_macros::host_function;
 
+use super::module::{in_bucket, now_milliseconds};
 use super::r2::{Writer, written};
-use super::{in_bucket, now_milliseconds};
+use crate::js_interop::typed::Serde;
 use crate::storage::r2::{ObjectMetadata, R2Object, UploadedPart};
-use crate::typed::Serde;
 
 tokamak_macros::host_functions! {
     pub(super),
@@ -24,7 +24,7 @@ async fn r2_create_upload(
     binding: String,
     key: String,
     metadata: Serde<ObjectMetadata>,
-) -> rquickjs::Result<String> {
+) -> Result<String> {
     in_bucket(&ctx, binding, move |bucket| {
         bucket.create_upload(&key, &metadata.0)
     })
@@ -41,7 +41,7 @@ async fn r2_upload_part<'js>(
     upload: String,
     number: i64,
     writer: Class<'js, Writer>,
-) -> rquickjs::Result<String> {
+) -> Result<String> {
     let body = written(&ctx, &writer)?;
     in_bucket(&ctx, binding, move |bucket| {
         bucket.upload_part(&key, &upload, number, body.finish()?)
@@ -58,7 +58,7 @@ async fn r2_complete_upload(
     key: String,
     upload: String,
     parts: Serde<Vec<UploadedPart>>,
-) -> rquickjs::Result<Serde<R2Object>> {
+) -> Result<Serde<R2Object>> {
     in_bucket(&ctx, binding, move |bucket| {
         bucket
             .complete_upload(&key, &upload, &parts.0, now_milliseconds())
@@ -68,12 +68,7 @@ async fn r2_complete_upload(
 }
 
 #[host_function]
-async fn r2_abort_upload(
-    ctx: Ctx<'_>,
-    binding: String,
-    key: String,
-    upload: String,
-) -> rquickjs::Result<()> {
+async fn r2_abort_upload(ctx: Ctx<'_>, binding: String, key: String, upload: String) -> Result<()> {
     in_bucket(&ctx, binding, move |bucket| {
         bucket.abort_upload(&key, &upload)
     })

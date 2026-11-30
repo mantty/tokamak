@@ -1,8 +1,6 @@
 //! The buffers and positions of `node:fs` reads, read from their arguments as
 //! workerd reads them.
 
-#![allow(clippy::wildcard_imports)]
-
 use super::*;
 
 /// The bytes `offset..offset + length` of the memory a read fills.
@@ -41,7 +39,7 @@ impl<'js> ReadFields<'js> {
 
     /// The ranges `readSync(fd, buffer, offset, length, position)` fills, after
     /// its checks of each field.
-    pub(super) fn request(&self, ctx: &Ctx<'js>) -> rquickjs::Result<ReadRequest<'js>> {
+    pub(super) fn request(&self, ctx: &Ctx<'js>) -> Result<ReadRequest<'js>> {
         let byte_length = view_byte_length(ctx, &self.buffer)?;
         let offset = validate_uint32(ctx, &self.offset, "offset")?;
         let length = validate_uint32(ctx, &self.length, "length")?;
@@ -72,13 +70,13 @@ impl<'js> ReadFields<'js> {
 
     /// Whether the read asks for no bytes, which the callback `fs.read`
     /// answers without reading.
-    pub(super) fn is_empty(&self, ctx: &Ctx<'js>) -> rquickjs::Result<bool> {
+    pub(super) fn is_empty(&self, ctx: &Ctx<'js>) -> Result<bool> {
         Ok(self.length.as_number() == Some(0.0) || view_byte_length(ctx, &self.buffer)? == 0.0)
     }
 
     /// workerd's checks of the offset, length and position, named with
     /// `prefix`.
-    pub(super) fn validate(&self, ctx: &Ctx<'js>, prefix: &str) -> rquickjs::Result<()> {
+    pub(super) fn validate(&self, ctx: &Ctx<'js>, prefix: &str) -> Result<()> {
         validate_uint32(ctx, &self.offset, &format!("{prefix}offset"))?;
         validate_uint32(ctx, &self.length, &format!("{prefix}length"))?;
         validate_position(ctx, self.position.clone(), &format!("{prefix}position"))?;
@@ -92,7 +90,7 @@ pub(super) fn sync_read<'js>(
     ctx: &Ctx<'js>,
     buffer: Value<'js>,
     args: Vec<Value<'js>>,
-) -> rquickjs::Result<ReadRequest<'js>> {
+) -> Result<ReadRequest<'js>> {
     let byte_length = view_byte_length(ctx, &buffer)?;
     let (offset, length, position) = read_fields(ctx, byte_length, args)?;
     ReadFields {
@@ -110,7 +108,7 @@ pub(super) fn sync_read<'js>(
 pub(super) fn callback_read<'js>(
     ctx: &Ctx<'js>,
     args: &[Value<'js>],
-) -> rquickjs::Result<(ReadFields<'js>, Function<'js>)> {
+) -> Result<(ReadFields<'js>, Function<'js>)> {
     let first = argument(ctx, args, 0);
     let (fields, callback) = if first.is_function() {
         let buffer = new_read_buffer(ctx)?;
@@ -126,13 +124,8 @@ pub(super) fn callback_read<'js>(
     } else {
         buffer_read(ctx, first, args.get(1..).unwrap_or_default())?
     };
-    let callback = Function::from_value(callback).map_err(|_| {
-        throw_type_error(
-            ctx,
-            "ERR_INVALID_ARG_TYPE",
-            "The \"callback\" argument must be of type function",
-        )
-    })?;
+    let callback = Function::from_value(callback)
+        .map_err(|_| invalid_arg_type(ctx, "callback", "of type function"))?;
     let size = view_byte_length(ctx, &fields.buffer)?;
     if outside_buffer(ctx, &fields.offset, &fields.length, size)? {
         return Err(throw_type_error(
@@ -152,7 +145,7 @@ pub(super) fn buffer_read<'js>(
     ctx: &Ctx<'js>,
     buffer: Value<'js>,
     args: &[Value<'js>],
-) -> rquickjs::Result<(ReadFields<'js>, Value<'js>)> {
+) -> Result<(ReadFields<'js>, Value<'js>)> {
     let size = view_byte_length(ctx, &buffer)?;
     let first = argument(ctx, args, 0);
     if first.is_function() {
@@ -196,7 +189,7 @@ pub(super) fn buffer_read<'js>(
 pub(super) fn file_handle_read<'js>(
     ctx: &Ctx<'js>,
     args: &[Value<'js>],
-) -> rquickjs::Result<ReadFields<'js>> {
+) -> Result<ReadFields<'js>> {
     let (first, second) = (argument(ctx, args, 0), argument(ctx, args, 1));
     let fields = if is_array_buffer_view(&first) && second.is_number() {
         let length = match defined(Some(argument(ctx, args, 2))) {
@@ -233,7 +226,7 @@ pub(super) fn options_fields<'js>(
     ctx: &Ctx<'js>,
     options: &Value<'js>,
     buffer: Option<Value<'js>>,
-) -> rquickjs::Result<ReadFields<'js>> {
+) -> Result<ReadFields<'js>> {
     let buffer = match buffer {
         Some(buffer) => buffer,
         None => match property(ctx, options, "buffer")? {
@@ -269,7 +262,7 @@ pub(super) fn with_buffer<'js>(
     ctx: &Ctx<'js>,
     buffer: Value<'js>,
     options: &Value<'js>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let merged = Object::new(ctx.clone())?;
     merged.set("buffer", buffer)?;
     if let Some(options) = options.as_object() {
@@ -290,13 +283,13 @@ pub(super) fn outside_buffer<'js>(
     offset: &Value<'js>,
     length: &Value<'js>,
     size: f64,
-) -> rquickjs::Result<bool> {
+) -> Result<bool> {
     let check: Function = fs_module(ctx, "reads.ts")?.get("outsideBuffer")?;
     check.call((offset.clone(), length.clone(), size))
 }
 
 /// `Buffer.alloc(16384)`, the buffer a read fills when given none.
-pub(super) fn new_read_buffer<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+pub(super) fn new_read_buffer<'js>(ctx: &Ctx<'js>) -> Result<Value<'js>> {
     let class = buffer_class(ctx)?;
     let alloc: Function = class.get("alloc")?;
     alloc.call((This(class), 16_384))
@@ -304,7 +297,7 @@ pub(super) fn new_read_buffer<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js
 
 /// The `byteLength` of `buffer`, which must be a `Buffer`, `TypedArray` or
 /// `DataView`.
-pub(super) fn view_byte_length<'js>(ctx: &Ctx<'js>, buffer: &Value<'js>) -> rquickjs::Result<f64> {
+pub(super) fn view_byte_length<'js>(ctx: &Ctx<'js>, buffer: &Value<'js>) -> Result<f64> {
     if !is_array_buffer_view(buffer) {
         return Err(invalid_buffer(ctx, "buffer"));
     }
@@ -312,14 +305,8 @@ pub(super) fn view_byte_length<'js>(ctx: &Ctx<'js>, buffer: &Value<'js>) -> rqui
 }
 
 pub(super) fn invalid_buffer(ctx: &Ctx<'_>, name: &str) -> rquickjs::Error {
-    throw_type_error(
-        ctx,
-        "ERR_INVALID_ARG_TYPE",
-        &format!(
-            "The \"{name}\" {} must be an instance of Buffer, TypedArray, or DataView",
-            argument_kind(name)
-        ),
-    )
+    let expected = "an instance of Buffer, TypedArray, or DataView";
+    invalid_arg_type(ctx, name, expected)
 }
 
 /// `fs.readvSync(fd, buffers, position)`, with `undefined` read as `null`.
@@ -327,13 +314,13 @@ pub(super) fn vector_read<'js>(
     ctx: &Ctx<'js>,
     buffers: &Value<'js>,
     position: Option<Value<'js>>,
-) -> rquickjs::Result<ReadRequest<'js>> {
+) -> Result<ReadRequest<'js>> {
     let views = buffer_views(ctx, buffers)?;
     let position = optional_position(ctx, position)?;
     let targets = views
         .into_iter()
         .map(|view| view_target(ctx, &view))
-        .collect::<rquickjs::Result<_>>()?;
+        .collect::<Result<_>>()?;
     Ok(ReadRequest { targets, position })
 }
 
@@ -342,7 +329,7 @@ pub(super) fn read_views<'js>(
     ctx: &Ctx<'js>,
     descriptor: u32,
     read: &ReadRequest<'js>,
-) -> rquickjs::Result<u32> {
+) -> Result<u32> {
     if read.targets.is_empty() {
         return Ok(0);
     }
@@ -366,7 +353,7 @@ pub(super) fn read_fields<'js>(
     ctx: &Ctx<'js>,
     byte_length: f64,
     args: Vec<Value<'js>>,
-) -> rquickjs::Result<(Value<'js>, Value<'js>, Value<'js>)> {
+) -> Result<(Value<'js>, Value<'js>, Value<'js>)> {
     let mut args = args.into_iter();
     let first = args.next().filter(|value| !value.is_undefined());
     let null = Value::new_null(ctx.clone());
@@ -384,11 +371,7 @@ pub(super) fn read_fields<'js>(
         }
         None => Object::new(ctx.clone())?,
         Some(_) => {
-            return Err(throw_type_error(
-                ctx,
-                "ERR_INVALID_ARG_TYPE",
-                "The \"offset\" argument must be of type number or object",
-            ));
+            return Err(invalid_arg_type(ctx, "offset", "of type number or object"));
         }
     };
     let offset: Value = options.get("offset")?;
@@ -420,17 +403,14 @@ pub(super) fn remaining_length<'js>(
     ctx: &Ctx<'js>,
     byte_length: f64,
     offset: &Value<'js>,
-) -> rquickjs::Result<Value<'js>> {
+) -> Result<Value<'js>> {
     let offset = Coerced::<f64>::from_js(ctx, offset.clone())?.0;
     Ok(Value::new_number(ctx.clone(), byte_length - offset))
 }
 
 /// The range `view` covers in its `ArrayBuffer`, as the engine holds it:
 /// workerd's native reads ignore properties a Worker defines on the view.
-pub(super) fn view_target<'js>(
-    ctx: &Ctx<'js>,
-    view: &Value<'js>,
-) -> rquickjs::Result<ReadTarget<'js>> {
+pub(super) fn view_target<'js>(ctx: &Ctx<'js>, view: &Value<'js>) -> Result<ReadTarget<'js>> {
     let parts = crate::globals::buffers::view_parts(ctx, view)?;
     buffer_target(ctx, parts.buffer.0, parts.offset, parts.length)
 }
@@ -441,7 +421,7 @@ pub(super) fn buffer_target<'js>(
     buffer: Value<'js>,
     offset: usize,
     length: usize,
-) -> rquickjs::Result<ReadTarget<'js>> {
+) -> Result<ReadTarget<'js>> {
     let bytes = writable_bytes(ctx, buffer)?;
     if offset.saturating_add(length) > bytes.len {
         return Err(out_of_bounds(ctx, "length"));
@@ -460,10 +440,7 @@ pub(super) struct WritableBytes<'js> {
 }
 
 /// The memory of the `ArrayBuffer` `value`.
-pub(super) fn writable_bytes<'js>(
-    ctx: &Ctx<'js>,
-    value: Value<'js>,
-) -> rquickjs::Result<WritableBytes<'js>> {
+pub(super) fn writable_bytes<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<WritableBytes<'js>> {
     let buffer = ArrayBuffer::from_value(value.clone())
         .ok_or_else(|| Exception::throw_type(ctx, "buffer must be an ArrayBuffer"))?;
     let raw = buffer

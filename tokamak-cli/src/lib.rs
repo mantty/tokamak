@@ -3,13 +3,12 @@
 
 //! Shared tokamak CLI library types.
 
-mod files;
-mod platform_pack;
+mod tool_library;
 
 use std::process::ExitCode;
 
-pub use files::{copy_dir_contents, copy_dir_contents_except, copy_file};
-pub use platform_pack::{
+pub use tool_library::files::{copy_dir_contents, copy_dir_contents_except, copy_file};
+pub use tool_library::platform_pack::{
     MANIFEST_FILE, PackVariable, Platform, PlatformPackError, PlatformPackManifest, PluginKeyKind,
     SHARED_PLATFORM_KEYS, Target, VariableKind, is_valid_key, load_manifest, script_command,
     write_manifest,

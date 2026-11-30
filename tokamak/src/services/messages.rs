@@ -7,7 +7,7 @@ use rquickjs::{ArrayBuffer, Class, Ctx, Exception, FromJs, IntoJs, JsLifetime};
 use tokamak_macros::JsType;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use crate::typed::{JsFunction, JsPromise, JsReadableStream};
+use crate::js_interop::typed::{JsFunction, JsPromise, JsReadableStream};
 
 type Response = flume::Sender<Result<Reply, String>>;
 
@@ -159,7 +159,7 @@ impl ServiceStreamPort {
         JsPromise::wrap_future(&ctx, async move {
             request(&port, Command::Read)
                 .await
-                .map_err(|error| crate::errors::throw_message(&calling, &error))?
+                .map_err(|error| crate::js_interop::errors::throw_message(&calling, &error))?
                 .into_js(&codec)
         })
     }
@@ -179,7 +179,7 @@ impl ServiceStreamPort {
         JsPromise::wrap_future(&ctx, async move {
             request(&port, |reply| Command::Cancel(reason, reply))
                 .await
-                .map_err(|error| crate::errors::throw_message(&calling, &error))?
+                .map_err(|error| crate::js_interop::errors::throw_message(&calling, &error))?
                 .into_js(&codec)
         })
     }
