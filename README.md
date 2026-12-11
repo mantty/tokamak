@@ -852,9 +852,9 @@ Builds for Cloudflare and the web include no event code.
 ## Native plugins
 
 Native capabilities are provided by npm packages: `@tokamakdev/plugin-location`,
-`@tokamakdev/plugin-secure-storage`, `@tokamakdev/plugin-local-authentication`
-and `@tokamakdev/plugin-notifications`. Add them to your project's
-`dependencies`:
+`@tokamakdev/plugin-secure-storage`, `@tokamakdev/plugin-local-authentication`,
+`@tokamakdev/plugin-notifications` and `@tokamakdev/plugin-files`. Add them to
+your project's `dependencies`:
 
 ```sh
 npm install @tokamakdev/plugin-location
@@ -989,6 +989,14 @@ refused request rejects with `NotAllowedError`.
 | macOS | The same keys in the `macos.plist` file |
 | Android | `android.permission.CAMERA` and `android.permission.RECORD_AUDIO` in the `android.manifest` file |
 | Windows | None; the shell asks the user, as it does for location |
+
+### Files on Android
+
+Android's WebView opens no picker or camera for `<input type=file>` and saves no
+downloads. On Android, choose files and take photos with
+`@tokamakdev/plugin-files`, and open or share a file with its `open`. On iOS and
+macOS the WebView's own file input and the Web Share API do these; the plugin's
+`capabilities` say which applies.
 
 ## Example
 
