@@ -5,14 +5,26 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import android.view.ViewGroup
+import android.os.Build
 import android.view.WindowInsets
 import android.webkit.WebView
+import android.window.OnBackInvokedDispatcher
 import android.widget.FrameLayout
 import androidx.webkit.WebViewFeature
 
 private const val TAG = "tokamak"
 private const val FAILED =
     "<!doctype html><title>tokamak</title><h1>App failed to start</h1><p>See logcat for details.</p>"
+// Closes what the page has open: a listener that cancels the `tokamak:back` event, else the top
+// open <dialog>, which is asked to close.
+private const val CLOSE_IN_PAGE = """(() => {
+  if (!window.dispatchEvent(new Event('tokamak:back', { cancelable: true }))) return true;
+  const dialog = [...document.querySelectorAll('dialog[open]')].pop();
+  if (!dialog) return false;
+  if (typeof dialog.requestClose === 'function') dialog.requestClose();
+  else if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
+  return true;
+})()"""
 private const val UNSUPPORTED =
     "<!doctype html><title>tokamak</title><h1>Unsupported WebView</h1>" +
         "<p>This device's WebView cannot serve the app's secure origin.</p>"
@@ -28,6 +40,7 @@ class TokamakActivity : Activity() {
     private var restoreGeneration = 0L
     private var destroyed = false
     private var splash: TokamakSplash? = null
+    private lateinit var files: TokamakFiles
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,7 +50,15 @@ class TokamakActivity : Activity() {
             settings.domStorageEnabled = true
             settings.setSupportMultipleWindows(false)
         }
-        webView.webChromeClient = TokamakWebChromeClient(tokamak, tokamak.appHost)
+        files = TokamakFiles(this, tokamak)
+        files.attach(webView)
+        webView.webChromeClient = TokamakWebChromeClient(tokamak, tokamak.appHost, files)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                ::goBack,
+            )
+        }
         setContentView(webViewContainer())
         splash = TokamakSplash.show(this, tokamak.metadata())
         // A recreated activity or one reopened from Recents carries an intent plugins have had.
@@ -79,6 +100,31 @@ class TokamakActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         tokamak.permissionRequests.onRequestPermissionsResult(requestCode)
+    }
+
+    @Deprecated("Android 12 and earlier; later versions use the OnBackInvokedCallback")
+    override fun onBackPressed() = goBack()
+
+    /** Closes what the page has open, else goes back in its history, else moves the app to the background. */
+    private fun goBack() {
+        webView.evaluateJavascript(CLOSE_IN_PAGE) { handled ->
+            if (destroyed || handled == "true") return@evaluateJavascript
+            if (webView.canGoBack()) webView.goBack() else moveTaskToBack(true)
+        }
+    }
+
+    @Deprecated("The platform Activity has no Activity Result API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!files.onActivityResult(requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    /** Recreates the activity, with a new WebView, once the WebView's renderer is gone. */
+    internal fun rendererGone() {
+        if (destroyed) return
+        Log.w(TAG, "the WebView's renderer is gone; recreating the window")
+        recreate()
     }
 
     private fun deliver(intent: Intent) {
@@ -129,7 +175,7 @@ class TokamakActivity : Activity() {
     private fun load(runtime: TokamakRuntime) {
         if (destroyed) return
         webView.webViewClient =
-            TokamakWebViewClient(this, tokamak.appHost, runtime, ::pageFinished)
+            TokamakWebViewClient(this, tokamak.appHost, runtime, ::pageFinished, ::rendererGone)
         webView.loadUrl("https://${tokamak.appHost}/")
     }
 

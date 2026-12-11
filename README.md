@@ -76,7 +76,7 @@ tokamak doesn't add any external dependencies, but you will need the toolchain f
 | Platform | Requirements |
 | --- | --- |
 | macOS and iOS | macOS with Xcode; physical iOS devices must be registered for development in Xcode |
-| Android | Android SDK 35 and NDK, Java 17, Gradle, and Bash |
+| Android | Android SDK 36 and NDK, Java 17, Gradle, and Bash |
 | Windows | 64-bit Windows with Visual Studio or Visual Studio Build Tools, with the "Desktop development with C++" workload |
 
 ## AI assistant plugin
@@ -611,6 +611,27 @@ platform object, and is also an option and environment variable, such as
   screen. iOS caches launch screens, so a changed colour may not show until
   the app is deleted and the device restarted.
 
+### Android Back, files and downloads
+
+Back on Android closes what the page has open, then goes back in the page's
+history, then moves the app to the background. The page closes its own menus and
+sheets by cancelling the `tokamak:back` event:
+
+```ts
+window.addEventListener("tokamak:back", (event) => {
+  if (!menu.open) return;
+  event.preventDefault();
+  menu.close();
+});
+```
+
+Without a listener that cancels it, Back closes the top open `<dialog>`.
+
+`<input type=file>` opens the system file picker, and the camera when the input
+has `capture` and accepts images; taking photos needs the `CAMERA` permission in
+the `android.manifest` file. A download, including a `blob:` or `data:` URL,
+opens in an app that handles its type, else in the share sheet.
+
 ### Signing
 
 Physical iOS builds use automatic development signing by default. Tokamak
@@ -994,7 +1015,7 @@ Platform-pack work additionally requires:
 | Target | Requirements |
 | --- | --- |
 | Apple | macOS with Xcode |
-| Android | Android SDK 35, NDK `29.0.14206865`, Java 17, Gradle, and Bash |
+| Android | Android SDK 36, NDK `29.0.14206865`, Java 17, Gradle, and Bash |
 | Windows | 64-bit Windows with Visual Studio 2022 C++ Build Tools and NASM |
 
 Install the JavaScript dependencies once after cloning. The Astro example

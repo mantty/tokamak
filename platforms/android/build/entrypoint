@@ -94,7 +94,7 @@ project(':plugin') {
 }
 EOF
   } > "$temporary/build.gradle"
-  printf '%s\n' 'android.useAndroidX=true' > "$temporary/gradle.properties"
+  printf '%s\n' 'android.useAndroidX=true' 'android.suppressUnsupportedCompileSdk=36' > "$temporary/gradle.properties"
   cat > "$describer/build.gradle" <<EOF
 plugins {
   id 'com.android.library'
@@ -103,7 +103,7 @@ plugins {
 
 android {
   namespace 'tokamak.describe'
-  compileSdk 35
+  compileSdk 36
   sourceSets {
     test.kotlin.srcDirs = ['$pack/describer']
   }
@@ -413,7 +413,7 @@ plugins {
 
 android {
   namespace 'tokamak.generated.${plugin_id}'
-  compileSdk 35
+  compileSdk 36
   defaultConfig {
     minSdk $min_sdk
   }
@@ -465,7 +465,7 @@ EOF
 
 # Lint and R8 run in the Gradle daemon, whose default 512 MiB heap runs out
 # when they analyse an app with several plugin modules.
-printf '%s\n' 'android.useAndroidX=true' 'org.gradle.jvmargs=-Xmx4g' > "$project/gradle.properties"
+printf '%s\n' 'android.useAndroidX=true' 'org.gradle.jvmargs=-Xmx4g' 'android.suppressUnsupportedCompileSdk=36' > "$project/gradle.properties"
 cat > "$project/app/build.gradle" <<EOF
 plugins {
   id 'com.android.application'
@@ -474,12 +474,12 @@ plugins {
 
 android {
   namespace 'com.tokamak.runtime'
-  compileSdk 35
+  compileSdk 36
 
   defaultConfig {
     applicationId '$identifier'
     minSdk $min_sdk
-    targetSdk 35
+    targetSdk 36
     versionCode 1
     versionName providers.gradleProperty('tokamak.version').get()
   }
@@ -507,6 +507,7 @@ $(release_signing)
 dependencies {
   implementation 'androidx.lifecycle:lifecycle-process:2.11.0'
   implementation 'androidx.webkit:webkit:1.12.1'
+  implementation 'androidx.core:core:1.13.1'
   implementation project(':tokamak-plugin')
 EOF
 printf '%s}\n' "$module_dependencies" >> "$project/app/build.gradle"
@@ -523,6 +524,12 @@ androidComponents {
 }
 EOF
 fi
+
+mkdir -p "$app/src/main/res/xml"
+printf '%s\n' \
+  '<paths xmlns:android="http://schemas.android.com/apk/res/android">' \
+  '  <cache-path name="tokamak" path="tokamak/" />' \
+  '</paths>' > "$app/src/main/res/xml/tokamak_files.xml"
 
 manifest=$app/src/main/AndroidManifest.xml
 {
@@ -547,6 +554,9 @@ manifest=$app/src/main/AndroidManifest.xml
     '        <category android:name="android.intent.category.LAUNCHER" />' \
     '      </intent-filter>' \
     '    </activity>' \
+    "    <provider android:name=\"androidx.core.content.FileProvider\" android:authorities=\"$identifier.tokamak.files\" android:exported=\"false\" android:grantUriPermissions=\"true\">" \
+    '      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/tokamak_files" />' \
+    '    </provider>' \
     '  </application>' \
     '</manifest>'
 } > "$manifest"

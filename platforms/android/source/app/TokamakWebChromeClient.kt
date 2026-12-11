@@ -1,8 +1,11 @@
 package com.tokamak.runtime
 
 import android.Manifest
+import android.net.Uri
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebView
 
 private val RESOURCE_PERMISSIONS =
     mapOf(
@@ -14,6 +17,7 @@ private val RESOURCE_PERMISSIONS =
 internal class TokamakWebChromeClient(
     private val tokamak: TokamakApplication,
     private val host: String,
+    private val files: TokamakFiles,
 ) : WebChromeClient() {
     private val waiting = mutableSetOf<PermissionRequest>()
 
@@ -36,6 +40,13 @@ internal class TokamakWebChromeClient(
             request.deny()
         }
     }
+
+    /** `<input type=file>`: the system picker, or the camera for `capture`. */
+    override fun onShowFileChooser(
+        webView: WebView,
+        callback: ValueCallback<Array<Uri>>,
+        params: FileChooserParams,
+    ): Boolean = files.choose(callback, params)
 
     override fun onPermissionRequestCanceled(request: PermissionRequest) {
         waiting -= request
