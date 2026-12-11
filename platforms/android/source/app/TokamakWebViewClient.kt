@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.webkit.ClientCertRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -26,7 +27,19 @@ internal class TokamakWebViewClient(
     private val host: String,
     private val runtime: TokamakRuntime,
     private val pageFinished: () -> Unit,
+    private val historyChanged: () -> Unit,
+    private val rendererGone: () -> Unit,
 ) : WebViewClient() {
+    /** Handles a gone renderer, which the activity replaces, so the process continues. */
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        android.util.Log.w("tokamak", "renderer gone (crashed: ${detail.didCrash()})")
+        rendererGone()
+        return true
+    }
+
+    /** Each change to the page's history, including the page's own `pushState` and going back. */
+    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = historyChanged()
+
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
         val uri = Uri.parse(url)
         if (!uri.isAppOrigin(host)) {

@@ -32,6 +32,12 @@ importers:
 
   core: {}
 
+  files:
+    dependencies:
+      '@tokamakdev/plugin':
+        specifier: ^0.1.0
+        version: link:../core
+
   local-authentication:
     dependencies:
       '@tokamakdev/plugin':
