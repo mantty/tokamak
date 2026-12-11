@@ -9,13 +9,15 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
-import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.core.content.FileProvider
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONObject
 import java.io.File
 
 private const val TAG = "tokamak"
@@ -118,9 +120,20 @@ internal class TokamakFiles(private val activity: Activity, private val app: Tok
         photo = null
     }
 
-    /** Lets the page hand over a `blob:` or `data:` download, which only the page can read. */
+    /**
+     * Lets the page hand over a `blob:` or `data:` download, which only the page can read. Only the
+     * app's own origin, in the top frame, gets the bridge: other pages the WebView shows, and their
+     * frames, can't write files or open them.
+     */
     fun attach(webView: WebView) {
-        webView.addJavascriptInterface(Bridge(), BRIDGE)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(webView, BRIDGE, setOf("https://${app.appHost}")) { _, message, _, isMainFrame, _ ->
+                val data = message.data
+                if (isMainFrame && data != null) save(data)
+            }
+        } else {
+            Log.w(TAG, "this WebView can't take blob: or data: downloads from the page")
+        }
         webView.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
             val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
             if (url.startsWith("blob:") || url.startsWith("data:")) {
@@ -135,6 +148,7 @@ internal class TokamakFiles(private val activity: Activity, private val app: Tok
         val quoted = { value: String -> "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'" }
         return """
             (async () => {
+              if (!window.$BRIDGE) return console.error('[tokamak] downloads from this page are not allowed');
               try {
                 const blob = await (await fetch(${quoted(url)})).blob();
                 const data = await new Promise((resolve, reject) => {
@@ -143,7 +157,7 @@ internal class TokamakFiles(private val activity: Activity, private val app: Tok
                   reader.onerror = () => reject(reader.error);
                   reader.readAsDataURL(blob);
                 });
-                window.$BRIDGE.save(data, ${quoted(name)}, blob.type || ${quoted(mimeType)});
+                window.$BRIDGE.postMessage(JSON.stringify({ data, name: ${quoted(name)}, type: blob.type || ${quoted(mimeType)} }));
               } catch (error) {
                 console.error('[tokamak] download failed', error);
               }
@@ -151,21 +165,24 @@ internal class TokamakFiles(private val activity: Activity, private val app: Tok
         """.trimIndent()
     }
 
-    private inner class Bridge {
-        @JavascriptInterface
-        fun save(base64: String, name: String, mimeType: String) {
-            val file = File(shared("downloads"), name.ifBlank { "download" }.replace(Regex("[/\\\\]"), "_"))
-            runCatching { file.writeBytes(Base64.decode(base64, Base64.DEFAULT)) }
-                .onFailure {
-                    Log.w(TAG, "could not save download", it)
-                    return
-                }
-            val type = mimeType.ifBlank {
-                MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension) ?: "application/octet-stream"
+    /**
+     * Saves a download the page sent as `{ data, name, type }`, `data` in base64, away from the UI
+     * thread the message arrives on, then opens it.
+     */
+    private fun save(message: String) = Thread {
+        val download = runCatching { JSONObject(message) }.getOrNull() ?: return@Thread
+        val name = download.optString("name").ifBlank { "download" }.replace(Regex("[/\\\\]"), "_")
+        val file = File(shared("downloads"), name)
+        runCatching { file.writeBytes(Base64.decode(download.optString("data"), Base64.DEFAULT)) }
+            .onFailure {
+                Log.w(TAG, "could not save download", it)
+                return@Thread
             }
-            activity.runOnUiThread { open(FileProvider.getUriForFile(activity, authority, file), type) }
+        val type = download.optString("type").ifBlank {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension) ?: "application/octet-stream"
         }
-    }
+        activity.runOnUiThread { open(FileProvider.getUriForFile(activity, authority, file), type) }
+    }.start()
 
     /** Opens the file in an app that handles its type, else offers it to share. */
     private fun open(uri: Uri, mimeType: String) {

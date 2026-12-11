@@ -3,6 +3,7 @@ package com.tokamak.runtime
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.ViewGroup
 import android.os.Build
@@ -13,6 +14,9 @@ import android.widget.FrameLayout
 import androidx.webkit.WebViewFeature
 
 private const val TAG = "tokamak"
+// A renderer lost more often than this in the window closes the window instead of recreating it.
+private const val RENDERER_LOSS_LIMIT = 3
+private const val RENDERER_LOSS_WINDOW_MS = 60_000L
 private const val FAILED =
     "<!doctype html><title>tokamak</title><h1>App failed to start</h1><p>See logcat for details.</p>"
 // Closes what the page has open: a listener that cancels the `tokamak:back` event, else the top
@@ -120,9 +124,21 @@ class TokamakActivity : Activity() {
         }
     }
 
-    /** Recreates the activity, with a new WebView, once the WebView's renderer is gone. */
+    /**
+     * Recreates the activity, with a new WebView, once the WebView's renderer is gone. A page that
+     * loses its renderer again and again closes the window instead, so it doesn't restart without end.
+     */
     internal fun rendererGone() {
         if (destroyed) return
+        val now = SystemClock.elapsedRealtime()
+        rendererLosses.addLast(now)
+        while (rendererLosses.first() < now - RENDERER_LOSS_WINDOW_MS) rendererLosses.removeFirst()
+        if (rendererLosses.size > RENDERER_LOSS_LIMIT) {
+            Log.e(TAG, "the WebView's renderer was lost ${rendererLosses.size} times in a minute; closing the window")
+            rendererLosses.clear()
+            finish()
+            return
+        }
         Log.w(TAG, "the WebView's renderer is gone; recreating the window")
         recreate()
     }
@@ -216,4 +232,9 @@ class TokamakActivity : Activity() {
                 insets
             }
         }
+
+    private companion object {
+        /** When the renderer was lost, across the activities that replace each other. */
+        val rendererLosses = ArrayDeque<Long>()
+    }
 }

@@ -630,7 +630,12 @@ Without a listener that cancels it, Back closes the top open `<dialog>`.
 `<input type=file>` opens the system file picker, and the camera when the input
 has `capture` and accepts images; taking photos needs the `CAMERA` permission in
 the `android.manifest` file. A download, including a `blob:` or `data:` URL,
-opens in an app that handles its type, else in the share sheet.
+opens in an app that handles its type, else in the share sheet. Only the app's
+own pages can download `blob:` and `data:` URLs.
+
+If the page's renderer crashes or is killed, the app opens the page again in a
+new window. After more than three such losses in a minute it closes the window
+instead.
 
 ### Signing
 
