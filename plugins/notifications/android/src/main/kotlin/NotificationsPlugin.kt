@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.coroutines.resume
@@ -42,6 +44,9 @@ private const val IMAGE_TIMEOUT_MILLIS = 8_000L
 /** How long posting a notification may take once its images load. */
 private const val POST_TIMEOUT_MILLIS = 1_000L
 
+/** The methods that call FCM, off the main thread. */
+private val FCM_METHODS = setOf("subscribeToPush", "unsubscribe", "subscribeToTopic", "unsubscribeFromTopic")
+
 /** How long `subscribeToPush`, `unsubscribe` and topic changes wait for FCM. */
 private const val REGISTER_TIMEOUT_SECONDS = 30L
 
@@ -60,6 +65,12 @@ class TokamakNotificationsPlugin(
     private val host: TokamakHost,
 ) : TokamakPlugin {
     override val id = "notifications"
+
+    /** FCM's registration calls check they aren't on the main thread, so they run on their own. */
+    private val fcm = Executors.newSingleThreadExecutor()
+
+    override fun executor(method: String): Executor =
+        if (method in FCM_METHODS) fcm else super.executor(method)
 
     private val context = host.context
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
