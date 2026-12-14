@@ -2,15 +2,22 @@ package com.tokamak.runtime
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.webkit.WebViewFeature
 
 private const val TAG = "tokamak"
+// A renderer lost more often than this in the window closes the window instead of recreating it.
+private const val RENDERER_LOSS_LIMIT = 3
+private const val RENDERER_LOSS_WINDOW_MS = 60_000L
 private const val FAILED =
     "<!doctype html><title>tokamak</title><h1>App failed to start</h1><p>See logcat for details.</p>"
 private const val UNSUPPORTED =
@@ -28,6 +35,8 @@ class TokamakActivity : Activity() {
     private var restoreGeneration = 0L
     private var destroyed = false
     private var splash: TokamakSplash? = null
+    /** Back goes back in the page's history, registered only while there is history to go back to. */
+    private var goBack: OnBackInvokedCallback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,6 +90,57 @@ class TokamakActivity : Activity() {
         tokamak.permissionRequests.onRequestPermissionsResult(requestCode)
     }
 
+    /**
+     * Back is the page's own back: the WebView goes back in its history, and the page sees the
+     * browser's back (`popstate`, and the Navigation API's `navigate`). With nothing to go back to,
+     * Android's default moves the app to the background, with its predictive back animation.
+     */
+    @Deprecated("Android 12 and later without predictive back; with it, the OnBackInvokedCallback runs")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+    }
+
+    /** A touch or key can make an entry the page added without one count as history, so Back can reach it. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        updateBack()
+    }
+
+    /** Registers Back while the page has history to go back to, and unregisters it otherwise. */
+    private fun updateBack() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || destroyed) return
+        val registered = goBack
+        if (webView.canGoBack()) {
+            if (registered != null) return
+            goBack = OnBackInvokedCallback { webView.goBack() }.also {
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
+            }
+        } else if (registered != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(registered)
+            goBack = null
+        }
+    }
+
+    /**
+     * Recreates the activity, with a new WebView, once the WebView's renderer is gone. A page that
+     * loses its renderer again and again closes the window instead, so it doesn't restart without end.
+     */
+    private fun rendererGone() {
+        if (destroyed) return
+        val now = SystemClock.elapsedRealtime()
+        rendererLosses.addLast(now)
+        while (rendererLosses.first() < now - RENDERER_LOSS_WINDOW_MS) rendererLosses.removeFirst()
+        if (rendererLosses.size > RENDERER_LOSS_LIMIT) {
+            Log.e(TAG, "the WebView's renderer was lost ${rendererLosses.size} times in a minute; closing the window")
+            rendererLosses.clear()
+            finish()
+            return
+        }
+        Log.w(TAG, "the WebView's renderer is gone; recreating the window")
+        recreate()
+    }
+
     private fun deliver(intent: Intent) {
         tokamak.plugins.values.forEach { it.onIntent(intent) }
     }
@@ -129,7 +189,7 @@ class TokamakActivity : Activity() {
     private fun load(runtime: TokamakRuntime) {
         if (destroyed) return
         webView.webViewClient =
-            TokamakWebViewClient(this, tokamak.appHost, runtime, ::pageFinished)
+            TokamakWebViewClient(this, tokamak.appHost, runtime, ::pageFinished, ::updateBack, ::rendererGone)
         webView.loadUrl("https://${tokamak.appHost}/")
     }
 
@@ -170,4 +230,9 @@ class TokamakActivity : Activity() {
                 insets
             }
         }
+
+    private companion object {
+        /** When the renderer was lost, across the activities that replace each other. */
+        val rendererLosses = ArrayDeque<Long>()
+    }
 }

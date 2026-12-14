@@ -1,0 +1,26 @@
+{
+  "name": "@tokamakdev/plugin-files",
+  "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mantty/tokamak.git",
+    "directory": "plugins/files"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./android": "./src/android.generated.ts"
+  },
+  "peerDependencies": {
+    "@tokamakdev/plugin": "^0.1.0"
+  },
+  "files": [
+    "android",
+    "src",
+    "tokamak-plugin.json",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

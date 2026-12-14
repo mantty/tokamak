@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "id": "files",
+  "platforms": {
+    "android": {
+      "class": "com.tokamak.plugins.files.TokamakFilesPlugin"
+    }
+  },
+  "api": {
+    "module": "src/index.ts",
+    "export": "files"
+  }
+}

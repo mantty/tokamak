@@ -76,7 +76,7 @@ tokamak doesn't add any external dependencies, but you will need the toolchain f
 | Platform | Requirements |
 | --- | --- |
 | macOS and iOS | macOS with Xcode; physical iOS devices must be registered for development in Xcode |
-| Android | Android SDK 35 and NDK, Java 17, Gradle, and Bash |
+| Android | Android SDK 36 and NDK, Java 17, Gradle, and Bash |
 | Windows | 64-bit Windows with Visual Studio or Visual Studio Build Tools, with the "Desktop development with C++" workload |
 
 ## AI assistant plugin
@@ -611,6 +611,29 @@ platform object, and is also an option and environment variable, such as
   screen. iOS caches launch screens, so a changed colour may not show until
   the app is deleted and the device restarted.
 
+### Android Back
+
+Back on Android is the browser's back: the WebView goes back in the page's
+history, and the page gets `popstate` and the Navigation API's `navigate`
+event, as it would in a browser. With nothing to go back to, Android moves the
+app to the background. A menu, sheet or dialog that Back should close adds a
+history entry when it opens and closes on `popstate`:
+
+```ts
+function openMenu() {
+  history.pushState({ menu: true }, "");
+  menu.show();
+}
+addEventListener("popstate", () => menu.close());
+```
+
+Add the entry in response to the user's tap or key press: the WebView skips
+entries a page adds without one, as Chrome does.
+
+If the page's renderer crashes or is killed, the app opens the page again in a
+new window. After more than three such losses in a minute it closes the window
+instead.
+
 ### Signing
 
 Physical iOS builds use automatic development signing by default. Tokamak
@@ -829,9 +852,9 @@ Builds for Cloudflare and the web include no event code.
 ## Native plugins
 
 Native capabilities are provided by npm packages: `@tokamakdev/plugin-location`,
-`@tokamakdev/plugin-secure-storage`, `@tokamakdev/plugin-local-authentication`
-and `@tokamakdev/plugin-notifications`. Add them to your project's
-`dependencies`:
+`@tokamakdev/plugin-secure-storage`, `@tokamakdev/plugin-local-authentication`,
+`@tokamakdev/plugin-notifications` and `@tokamakdev/plugin-files`. Add them to
+your project's `dependencies`:
 
 ```sh
 npm install @tokamakdev/plugin-location
@@ -967,6 +990,14 @@ refused request rejects with `NotAllowedError`.
 | Android | `android.permission.CAMERA` and `android.permission.RECORD_AUDIO` in the `android.manifest` file |
 | Windows | None; the shell asks the user, as it does for location |
 
+### Files on Android
+
+Android's WebView opens no picker or camera for `<input type=file>` and saves no
+downloads. On Android, choose files and take photos with
+`@tokamakdev/plugin-files`, and open or share a file with its `open`. On iOS and
+macOS the WebView's own file input and the Web Share API do these; the plugin's
+`capabilities` say which applies.
+
 ## Example
 
 [The Astro example](examples/astro) exercises server rendering, static assets,
@@ -994,7 +1025,7 @@ Platform-pack work additionally requires:
 | Target | Requirements |
 | --- | --- |
 | Apple | macOS with Xcode |
-| Android | Android SDK 35, NDK `29.0.14206865`, Java 17, Gradle, and Bash |
+| Android | Android SDK 36, NDK `29.0.14206865`, Java 17, Gradle, and Bash |
 | Windows | 64-bit Windows with Visual Studio 2022 C++ Build Tools and NASM |
 
 Install the JavaScript dependencies once after cloning. The Astro example

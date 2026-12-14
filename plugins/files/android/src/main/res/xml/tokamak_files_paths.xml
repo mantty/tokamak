@@ -1,0 +1,4 @@
+<paths>
+  <cache-path name="photos" path="tokamak-files/photos/" />
+  <cache-path name="opened" path="tokamak-files/opened/" />
+</paths>
