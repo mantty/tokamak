@@ -72,7 +72,7 @@ x25519-dalek = { version = "3", default-features = false, features = ["static_se
 anyhow = "1.0.102"
 assert_cmd = "2.2.2"
 base64 = "0.22.1"
-brotlic-sys = "=0.2.2"
+brotlic-sys = "=0.2.3"
 block2 = "0.6.2"
 clap = { version = "4.6.1", features = ["derive", "string"] }
 convert_case = "0.11.0"
