@@ -317,9 +317,9 @@ dependencies = [
 
 [[package]]
 name = "brotlic-sys"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afdec5c62bc97b56349053cf66ba503af5c2448591be61c3ad70a5f11b57e574"
+checksum = "59571268c8f5cf084cad4df4616e23ebdeb902552ac662528f85be26ed58893b"
 dependencies = [
  "cc",
 ]
